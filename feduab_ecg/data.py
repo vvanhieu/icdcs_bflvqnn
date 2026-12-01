@@ -1,0 +1,360 @@
+"""WFDB ingestion, record-group splits, and fixed ECG feature extraction."""
+
+from collections import Counter
+import csv
+from dataclasses import dataclass
+from fractions import Fraction
+import hashlib
+import math
+from pathlib import Path
+
+import numpy as np
+from scipy.signal import butter, resample_poly, sosfiltfilt
+from sklearn.impute import SimpleImputer
+from sklearn.preprocessing import StandardScaler
+
+from .config import Config
+
+
+MITDB_VERSION = "1.0.0"
+MITDB_RECORDS = frozenset("""
+100 101 102 103 104 105 106 107 108 109 111 112 113 114 115 116 117 118
+119 121 122 123 124 200 201 202 203 205 207 208 209 210 212 213 214 215
+217 219 220 221 222 223 228 230 231 232 233 234
+""".split())
+MITDB_NOTES = "https://physionet.org/physiobank/database/html/mitdbdir/intro.htm"
+# AAMI-style grouping for this experiment. Q and unsupported symbols are excluded.
+SYMBOL_GROUP = {
+    symbol: group for group, symbols in {
+        "N": "NLRej", "S": "AaJS", "V": "VE", "F": "F", "Q": "/fQ",
+    }.items() for symbol in symbols
+}
+TIMING_SYMBOLS = set(SYMBOL_GROUP) | {"B", "n", "r"}
+FEATURE_NAMES = (
+    "amplitude_min_mv", "amplitude_max_mv", "peak_to_peak_mv",
+    "r_sample_mv", "window_rms_mv", "pre_qrs_rms_mv", "post_qrs_rms_mv",
+    "qrs_peak_to_peak_mv", "qrs_rms_mv", "qrs_abs_slope_mv_per_s",
+    "previous_rr_s", "next_rr_s", "recent_rr_median_s", "rr_to_recent_median",
+)
+
+
+@dataclass(frozen=True)
+class Record:
+    id: str
+    group: str
+    frequency: float
+    signal: np.ndarray
+    samples: np.ndarray
+    symbols: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class Observations:
+    features: np.ndarray
+    labels: np.ndarray
+    rows: list[dict]
+    splits: dict[str, np.ndarray]
+    clients: tuple[np.ndarray, ...]
+    manifest: dict
+    transform: dict
+
+
+def sha256_file(path: Path) -> str:
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def read_group_map(path: Path, names: list[str]) -> dict[str, str]:
+    with path.open(newline="", encoding="utf-8-sig") as stream:
+        reader = csv.DictReader(stream)
+        if not reader.fieldnames or not {"record_id", "group_id"} <= set(reader.fieldnames):
+            raise ValueError("The group CSV needs record_id and group_id columns.")
+        groups = {}
+        for row in reader:
+            name = (row["record_id"] or "").strip()
+            group = (row["group_id"] or "").strip()
+            if not name or not group or name in groups:
+                raise ValueError("The group CSV must map each record exactly once to a nonempty group.")
+            groups[name] = group
+    if set(groups) != set(names):
+        raise ValueError("The group CSV must cover exactly the record IDs in RECORDS.")
+    return groups
+
+
+def load_records(config: Config) -> tuple[list[Record], dict]:
+    if config.dataset == "synthetic":
+        records = synthetic_records()
+        return records, {
+            "name": "synthetic", "generator": "synthetic_ecg_v1", "generator_seed": 118,
+            "group_source": "generated groups", "inventory": {
+                record.id: {"group": record.group, "frequency_hz": record.frequency}
+                for record in records
+            },
+        }
+
+    import wfdb
+
+    root = Path(config.data_dir).resolve()
+    records_file = root / "RECORDS"
+    if not records_file.is_file():
+        raise ValueError(f"Missing {records_file}. Extract the WFDB dataset and point data_dir to that folder.")
+    names = sorted(line.strip() for line in records_file.read_text(encoding="utf-8").splitlines() if line.strip())
+    if (not names or len(set(names)) != len(names)
+            or any(name in (".", "..") or "/" in name or "\\" in name for name in names)):
+        raise ValueError("RECORDS must list distinct, flat local record IDs.")
+    if config.dataset == "mitdb":
+        if set(names) != MITDB_RECORDS:
+            raise ValueError("MIT-BIH requires the complete official 48-record list. Use wfdb with a group CSV for subsets.")
+        groups = {name: f"mitdb:{'201-202' if name in ('201', '202') else name}" for name in names}
+        group_source = MITDB_NOTES
+    else:
+        group_file = Path(config.groups_csv).resolve()
+        groups = read_group_map(group_file, names)
+        group_source = {"file": str(group_file), "sha256": sha256_file(group_file)}
+
+    records = []
+    inventory = {}
+    for name in names:
+        prefix = root / name
+        header_path = root / f"{name}.hea"
+        annotation_path = root / f"{name}.atr"
+        for path in (header_path, annotation_path):
+            if not path.is_file():
+                raise ValueError(f"Missing WFDB file {path}.")
+        header = wfdb.rdheader(str(prefix))
+        if not isinstance(header, wfdb.Record):
+            raise ValueError(f"{name} needs a single-segment WFDB record.")
+        if not header.fs or not math.isfinite(header.fs) or header.fs <= 0:
+            raise ValueError(f"{name} has an invalid sampling frequency.")
+        signal_paths = sorted({root / filename for filename in header.file_name})
+        for path in signal_paths:
+            if path.parent != root or not path.is_file():
+                raise ValueError(f"Missing or nonlocal WFDB signal file for {name}: {path}.")
+        channel_names = {lead.strip().upper(): index for index, lead in enumerate(header.sig_name)}
+        channel = next((channel_names[lead] for lead in ("MLII", "II") if lead in channel_names), None)
+        annotations = wfdb.rdann(str(prefix), "atr")
+        entry = {
+            "group": groups[name], "frequency_hz": header.fs, "signal_samples": header.sig_len,
+            "available_leads": header.sig_name, "annotation_symbols": dict(Counter(annotations.symbol)),
+            "files_sha256": {
+                path.name: sha256_file(path)
+                for path in (header_path, annotation_path, *signal_paths)
+            },
+        }
+        inventory[name] = entry
+        if channel is None:
+            entry["exclusion"] = "no MLII or lead II"
+            continue
+        unit = header.units[channel]
+        entry["lead"] = header.sig_name[channel]
+        entry["original_unit"] = unit
+        normalized_unit = unit.strip().replace("µ", "u").replace("μ", "u").lower() if unit else ""
+        scale = {"mv": 1.0, "uv": 0.001, "v": 1000.0}.get(normalized_unit)
+        if scale is None:
+            entry["exclusion"] = f"unsupported signal unit {unit}"
+            continue
+        signal = wfdb.rdrecord(str(prefix), channels=[channel]).p_signal[:, 0] * scale
+        if not np.isfinite(signal).all():
+            entry["exclusion"] = "nonfinite signal"
+            continue
+        records.append(Record(name, groups[name], header.fs, signal, annotations.sample, tuple(annotations.symbol)))
+    manifest = {
+        "name": config.dataset, "path": str(root), "group_source": group_source,
+        "listed_records": len(names), "record_list_sha256": sha256_file(records_file),
+        "inventory": inventory,
+    }
+    if config.dataset == "mitdb":
+        manifest["expected_release"] = MITDB_VERSION
+    return records, manifest
+
+
+def resampling_ratio(record: Record, config: Config) -> Fraction:
+    return (Fraction(config.sample_rate) / Fraction(str(record.frequency))).limit_denominator(100_000)
+
+
+def beat_positions(record: Record, config: Config) -> tuple[np.ndarray, np.ndarray]:
+    ratio = resampling_ratio(record, config)
+    # Round annotation positions to the nearest output sample, with ties rounded up.
+    positions = (2 * record.samples * ratio.numerator + ratio.denominator) // (2 * ratio.denominator)
+    before = round(config.pre_seconds * config.sample_rate)
+    after = round(config.post_seconds * config.sample_rate)
+    resampled_length = math.ceil(len(record.signal) * ratio)
+    inside = (positions >= before) & (positions + after < resampled_length)
+    return positions, inside
+
+
+def eligible_counts(record: Record, config: Config) -> tuple[int, int]:
+    _, inside = beat_positions(record, config)
+    groups = [SYMBOL_GROUP.get(symbol) for symbol, keep in zip(record.symbols, inside, strict=True) if keep]
+    return groups.count("N"), sum(group in ("S", "V", "F") for group in groups)
+
+
+def split_groups(group_counts: dict[str, np.ndarray], config: Config) -> dict[str, str]:
+    group_ids = sorted(group_counts)
+    size = len(group_ids)
+    if size < 3:
+        raise ValueError("At least three eligible ECG groups are required for train, validation, and test.")
+    validation = min(size - 2, max(1, round(size * config.validation_fraction)))
+    test = min(size - validation - 1, max(1, round(size * config.test_fraction)))
+    rng = np.random.default_rng(config.split_seed)
+    for _ in range(512):
+        ordered = rng.permutation(group_ids).tolist()
+        splits = {
+            "validation": ordered[:validation],
+            "test": ordered[validation:validation + test],
+            "train": ordered[validation + test:],
+        }
+        if all(np.stack([group_counts[group] for group in groups]).sum(axis=0).min() > 0
+               for groups in splits.values()):
+            return {group: name for name, groups in splits.items() for group in groups}
+    raise ValueError("Could not form three group-disjoint splits with both classes. Check class coverage by group.")
+
+
+def rms(values: np.ndarray) -> float:
+    return float(np.sqrt(np.mean(np.square(values))))
+
+
+def extract_features(record: Record, config: Config) -> tuple[list[np.ndarray], list[dict], Counter]:
+    ratio = resampling_ratio(record, config)
+    signal = resample_poly(record.signal, ratio.numerator, ratio.denominator)
+    sos = butter(4, (config.filter_low_hz, config.filter_high_hz), btype="bandpass",
+                 fs=config.sample_rate, output="sos")
+    signal = sosfiltfilt(sos, signal)
+    positions, inside = beat_positions(record, config)
+    before = round(config.pre_seconds * config.sample_rate)
+    after = round(config.post_seconds * config.sample_rate)
+    qrs_half = round(0.08 * config.sample_rate)
+    left, right = before - qrs_half, before + qrs_half + 1
+    beat_indices = [index for index, symbol in enumerate(record.symbols) if symbol in TIMING_SYMBOLS]
+    event_samples = record.samples[beat_indices]
+    rr = np.diff(event_samples) / record.frequency
+    features, rows = [], []
+    excluded = Counter()
+    excluded["excluded_annotation"] = sum(SYMBOL_GROUP.get(symbol) not in ("N", "S", "V", "F")
+                                          for symbol in record.symbols)
+    for beat_number, index in enumerate(beat_indices):
+        symbol = record.symbols[index]
+        group = SYMBOL_GROUP.get(symbol)
+        if group not in ("N", "S", "V", "F"):
+            continue
+        if not inside[index]:
+            excluded["window_boundary"] += 1
+            continue
+        center = positions[index]
+        segment = signal[center - before:center + after + 1].copy()
+        segment -= np.median(segment[:left])
+        qrs = segment[left:right]
+        previous = rr[beat_number - 1] if beat_number else np.nan
+        following = rr[beat_number] if beat_number < len(rr) else np.nan
+        recent = np.median(rr[max(0, beat_number - 5):beat_number]) if beat_number else np.nan
+
+        features.append(np.array([
+            segment.min(), segment.max(), np.ptp(segment), segment[before],
+            rms(segment), rms(segment[:left]), rms(segment[right:]), np.ptp(qrs),
+            rms(qrs), np.abs(np.diff(qrs)).mean() * config.sample_rate,
+            previous, following, recent, previous / recent if recent > 0 else np.nan,
+        ]))
+        sample = int(record.samples[index])
+        rows.append({
+            "observation_id": f"{config.dataset}:{record.id}:{sample}",
+            "dataset": config.dataset, "record_id": record.id, "group_id": record.group,
+            "annotation": symbol, "annotation_group": group, "original_sample": sample,
+            "resampled_sample": int(center), "label": int(group != "N"),
+        })
+    return features, rows, excluded
+
+
+def allocate_clients(rows: list[dict], training: np.ndarray, max_clients: int, seed: int) -> tuple[np.ndarray, ...]:
+    by_group = {}
+    for index in training:
+        by_group.setdefault(rows[index]["group_id"], []).append(index)
+    count = min(max_clients, len(by_group))
+    members = [[] for _ in range(count)]
+    rng = np.random.default_rng(seed)
+    ordered_groups = sorted(rng.permutation(sorted(by_group)), key=lambda group: -len(by_group[group]))
+    for group in ordered_groups:
+        smallest = min(members, key=len)
+        smallest.extend(by_group[group])
+    combined = np.concatenate(members)
+    if not np.array_equal(np.sort(combined), np.sort(training)):
+        raise RuntimeError("Client allocation must cover each training observation exactly once.")
+    return tuple(np.array(sorted(indices), dtype=np.int64) for indices in members)
+
+
+def prepare(config: Config) -> Observations:
+    records, manifest = load_records(config)
+    counts, record_counts = {}, {}
+    for record in records:
+        eligible = np.array(eligible_counts(record, config))
+        record_counts[record.id] = eligible
+        if eligible.sum():
+            counts.setdefault(record.group, np.zeros(2, dtype=np.int64))
+            counts[record.group] += eligible
+    membership = split_groups(counts, config)
+    features, rows = [], []
+    for record in records:
+        entry = manifest["inventory"][record.id]
+        if not record_counts[record.id].sum():
+            entry["exclusion"] = "no eligible beats with complete windows"
+            continue
+        vectors, observations, excluded = extract_features(record, config)
+        if len(vectors) != record_counts[record.id].sum():
+            raise RuntimeError(f"Beat counts changed during extraction for {record.id}.")
+        split = membership[record.group]
+        entry.update({
+            "eligible_beats": len(observations), "excluded_events": dict(excluded), "split": split,
+            "eligible_by_annotation_group": dict(Counter(row["annotation_group"] for row in observations)),
+        })
+        for row in observations:
+            row["split"] = split
+        rows.extend(observations)
+        features.extend(vectors)
+    if len({row["observation_id"] for row in rows}) != len(rows):
+        raise ValueError("Duplicate eligible ECG annotation locations were found.")
+    labels = np.array([row["label"] for row in rows], dtype=np.int64)
+    splits = {
+        name: np.flatnonzero([row["split"] == name for row in rows])
+        for name in ("train", "validation", "test")
+    }
+    training = splits["train"]
+    clients = allocate_clients(rows, training, config.clients, config.split_seed)
+    raw = np.stack(features)
+    imputer = SimpleImputer(strategy="median", keep_empty_features=True).fit(raw[training])
+    imputed = imputer.transform(raw)
+    scaler = StandardScaler().fit(imputed[training])
+    scaled = scaler.transform(imputed).astype(np.float32)
+    if not np.isfinite(scaled).all():
+        raise ValueError("Nonfinite ECG features remain after imputation and scaling.")
+    transform = {
+        "feature_names": FEATURE_NAMES, "fitted_on_split": "train", "fitted_observations": len(training),
+        "imputation_median": imputer.statistics_.tolist(),
+        "scaling_mean": scaler.mean_.tolist(), "scaling_std": scaler.scale_.tolist(),
+    }
+    return Observations(scaled, labels, rows, splits, clients, manifest, transform)
+
+
+def synthetic_records() -> list[Record]:
+    """Generate offline, ECG-like signals with group effects and noisy labels of morphology."""
+    rng = np.random.default_rng(118)
+    records = []
+    frequency = 256
+    time = np.arange(-56, 76) / frequency
+    for number in range(14):
+        group = number if number < 13 else 5
+        count = int(rng.integers(25, 48))
+        abnormal = rng.random(count) < (0.15 + 0.025 * (group % 7))
+        intervals = np.clip(rng.normal(0.82 - 0.08 * abnormal, 0.10), 0.55, 1.2)
+        samples = np.rint((1.0 + np.cumsum(intervals)) * frequency).astype(np.int64)
+        signal = rng.normal(0, 0.035, int(samples[-1] + frequency))
+        signal += 0.15 * np.sin(2 * np.pi * 0.23 * np.arange(len(signal)) / frequency)
+        amplitude = rng.uniform(0.75, 1.35)
+        for index, center in enumerate(samples):
+            width = max(0.011, rng.normal(0.019 + 0.009 * abnormal[index], 0.007))
+            height = amplitude * rng.normal(1.03 - 0.12 * abnormal[index], 0.12)
+            beat = (height * np.exp(-0.5 * (time / width) ** 2)
+                    - 0.22 * np.exp(-0.5 * ((time + 0.042) / 0.010) ** 2)
+                    + 0.23 * np.exp(-0.5 * ((time - 0.22) / 0.050) ** 2))
+            signal[center - 56:center + 76] += beat
+        symbols = tuple("V" if value else "N" for value in abnormal)
+        records.append(Record(f"demo-{number:02d}", f"demo-group-{group:02d}", frequency, signal, samples, symbols))
+    return records

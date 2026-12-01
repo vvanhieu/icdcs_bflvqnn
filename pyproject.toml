@@ -1,0 +1,30 @@
+[project]
+name = "feduab-ecg"
+version = "0.2.0"
+description = "Matched classical and FedUAB baselines for offline ECG beat classification"
+readme = "README.md"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "joblib>=1.4,<2",
+    "numpy>=2.0,<3",
+    "scikit-learn>=1.6,<2",
+    "scipy>=1.14,<2",
+    "torch==2.9.1",
+    "wfdb>=4.3,<5",
+]
+
+[tool.uv]
+# The package-index TLS connection uses the cloud machine's installed trust store.
+system-certs = true
+# The preserved reference writes its metric table via pandas 2.x chained assignment.
+constraint-dependencies = ["pandas<3"]
+
+[tool.uv.sources]
+torch = [
+    { index = "pytorch-cpu", marker = "sys_platform == 'linux' or sys_platform == 'win32'" },
+]
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true

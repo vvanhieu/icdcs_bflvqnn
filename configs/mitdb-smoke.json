@@ -1,0 +1,16 @@
+{
+  "dataset": "mitdb",
+  "data_dir": "data/mitdb",
+  "methods": ["logistic", "mlp", "fedavg", "feduab"],
+  "split_seed": 42,
+  "seed": 42,
+  "rounds": 2,
+  "clients": 10,
+  "clients_per_round": 5,
+  "local_epochs": 1,
+  "central_epochs": 2,
+  "batch_size": 128,
+  "hidden_sizes": [16, 8],
+  "train_mc_samples": 2,
+  "eval_mc_samples": 8
+}

@@ -1,0 +1,14 @@
+{
+  "dataset": "synthetic",
+  "methods": ["logistic", "random_forest", "mlp", "fedavg", "fedprox", "feduab"],
+  "split_seed": 42,
+  "seed": 42,
+  "rounds": 2,
+  "clients": 4,
+  "clients_per_round": 3,
+  "local_epochs": 1,
+  "central_epochs": 4,
+  "hidden_sizes": [16, 8],
+  "train_mc_samples": 2,
+  "eval_mc_samples": 8
+}
