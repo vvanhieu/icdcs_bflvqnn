@@ -31,6 +31,13 @@ def derive_seed(*values: int) -> int:
     return int(np.random.SeedSequence(values).generate_state(1)[0])
 
 
+def make_neural_model(method: str, inputs: int, config: Config, device: torch.device) -> nn.Module:
+    model = deterministic_mlp(inputs, config.hidden_sizes)
+    if method == "feduab":
+        model = BayesianMLP(model, config.initial_variance, config.variance_reduction)
+    return model.to(device)
+
+
 def update_model(
     model: nn.Module,
     features: torch.Tensor,
@@ -84,13 +91,22 @@ def predict_torch(
     batches = inputs.split(max(config.batch_size, 256))
     if isinstance(model, BayesianMLP):
         rng = torch.Generator(device=inputs.device).manual_seed(seed)
-        samples = []
-        for _ in range(config.eval_mc_samples):
-            draw = model.draw(rng)
-            probabilities = [model.logits_for_draw(batch, draw).squeeze(-1).sigmoid() for batch in batches]
-            samples.append(torch.cat(probabilities).cpu().numpy().astype(np.float64))
-        return posterior_prediction(np.stack(samples))
+
+        def probability_draws():
+            for _ in range(config.eval_mc_samples):
+                draw = model.draw(rng)
+                probabilities = [model.logits_for_draw(batch, draw).squeeze(-1).sigmoid() for batch in batches]
+                yield torch.cat(probabilities).cpu().numpy()
+
+        return posterior_prediction(probability_draws())
     return Prediction(torch.cat([model(batch).squeeze(-1).sigmoid() for batch in batches]).cpu().numpy())
+
+
+def predict_model(model: object, features: np.ndarray, config: Config, device: torch.device, seed: int) -> Prediction:
+    if isinstance(model, nn.Module):
+        inputs = torch.from_numpy(features).to(device)
+        return predict_torch(model, inputs, config, seed)
+    return Prediction(model.predict_proba(features)[:, 1])
 
 
 def fit_tabular(method: str, observations: Observations, config: Config) -> Fitted:
@@ -116,10 +132,7 @@ def fit_neural(
     bayesian = method == "feduab"
     federated = method in FEDERATED
     torch.manual_seed(config.seed)
-    model = deterministic_mlp(features.shape[1], config.hidden_sizes)
-    if bayesian:
-        model = BayesianMLP(model, config.initial_variance, config.variance_reduction)
-    model = model.to(features.device)
+    model = make_neural_model(method, features.shape[1], config, features.device)
 
     train, valid = (observations.splits[name] for name in ("train", "validation"))
     valid_features = features[valid]
@@ -177,6 +190,8 @@ def fit_neural(
         if best_validation is None or validation["average_precision"] > best_validation["average_precision"]:
             best_step, best_validation = step, validation
             best_state = {name: value.detach().clone() for name, value in model.state_dict().items()}
+        if steps > 10 and (step == 1 or step % max(1, steps // 10) == 0 or step == steps):
+            print(f"  {method} {step}/{steps} | validation AP {validation['average_precision']:.4f}", flush=True)
     model.load_state_dict(best_state)
 
     return Fitted(model, best_step, best_validation, history, client_history,

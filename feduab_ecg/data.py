@@ -2,7 +2,7 @@
 
 from collections import Counter
 import csv
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from fractions import Fraction
 import hashlib
 import math
@@ -16,12 +16,19 @@ from sklearn.preprocessing import StandardScaler
 from .config import Config
 
 
-MITDB_VERSION = "1.0.0"
+DATASET_DIRECTORIES = {
+    "mitdb": "mit-bih-arrhythmia-database-1.0.0",
+    "svdb": "mit-bih-supraventricular-arrhythmia-database-1.0.0",
+    "incartdb": "incartdb-1.0.0",
+}
+EXTERNAL_DATASETS = ("svdb", "incartdb")
+RELEASE_RECORD_COUNTS = {"mitdb": 48, "svdb": 78, "incartdb": 75}
 MITDB_RECORDS = frozenset("""
 100 101 102 103 104 105 106 107 108 109 111 112 113 114 115 116 117 118
 119 121 122 123 124 200 201 202 203 205 207 208 209 210 212 213 214 215
 217 219 220 221 222 223 228 230 231 232 233 234
 """.split())
+INCART_RECORDS = frozenset(f"I{number:02d}" for number in range(1, 76))
 MITDB_NOTES = "https://physionet.org/physiobank/database/html/mitdbdir/intro.htm"
 # AAMI-style grouping for this experiment. Q and unsupported symbols are excluded.
 SYMBOL_GROUP = {
@@ -41,21 +48,26 @@ FEATURE_NAMES = (
 @dataclass(frozen=True)
 class Record:
     id: str
-    group: str
+    group: str | None
     frequency: float
     signal: np.ndarray
     samples: np.ndarray
     symbols: tuple[str, ...]
+    lead: str | None = None
 
 
 @dataclass(frozen=True)
-class Observations:
+class BeatTable:
     features: np.ndarray
     labels: np.ndarray
     rows: list[dict]
+    manifest: dict
+
+
+@dataclass(frozen=True)
+class Observations(BeatTable):
     splits: dict[str, np.ndarray]
     clients: tuple[np.ndarray, ...]
-    manifest: dict
     transform: dict
 
 
@@ -81,6 +93,46 @@ def read_group_map(path: Path, names: list[str]) -> dict[str, str]:
     return groups
 
 
+def record_names(root: Path, dataset: str) -> list[str]:
+    records_file = root / "RECORDS"
+    if records_file.is_file():
+        names = [line.strip() for line in records_file.read_text(encoding="utf-8-sig").splitlines() if line.strip()]
+    elif dataset in RELEASE_RECORD_COUNTS and root.is_dir():
+        names = [path.stem for path in root.glob("*.hea") if not path.name.startswith(".")]
+        if not names:
+            raise ValueError(f"Missing {records_file} and WFDB headers in {root}.")
+    else:
+        raise ValueError(f"Missing {records_file}. Extract the WFDB dataset and point to its recording folder.")
+    if (not names or len(set(names)) != len(names)
+            or any(name in (".", "..") or "/" in name or "\\" in name for name in names)):
+        raise ValueError(f"{root} must contain distinct, flat WFDB record IDs.")
+    expected_count = RELEASE_RECORD_COUNTS.get(dataset)
+    if expected_count is not None and len(names) != expected_count:
+        raise ValueError(f"Expected {expected_count} {dataset} records in {root}, found {len(names)}.")
+    known_ids = {"mitdb": MITDB_RECORDS, "incartdb": INCART_RECORDS}.get(dataset)
+    if known_ids is not None and set(names) != known_ids:
+        raise ValueError(f"{root} does not contain the official {dataset} record IDs.")
+    required_suffixes = ("hea", "atr", "dat") if expected_count is not None else ("hea", "atr")
+    for name in names:
+        for suffix in required_suffixes:
+            path = root / f"{name}.{suffix}"
+            if not path.is_file():
+                raise ValueError(f"Missing WFDB file {path}.")
+    return sorted(names)
+
+
+def select_channel(dataset: str, record: str, leads: list[str]) -> int | None:
+    preferred = ["MLII", "II"] if dataset != "incartdb" else ["II", "MLII"]
+    if dataset == "mitdb" and record in ("102", "104"):
+        preferred.append("V5")
+    if dataset == "svdb":
+        preferred.append("ECG1")
+    channels = {"".join(lead.upper().split()).removeprefix("LEAD"): index for index, lead in enumerate(leads)}
+    # SVDB's released channels are ECG signals even when the anatomical lead label is unavailable.
+    fallback = 0 if dataset == "svdb" and leads else None
+    return next((channels[lead] for lead in preferred if lead in channels), fallback)
+
+
 def load_records(config: Config) -> tuple[list[Record], dict]:
     if config.dataset == "synthetic":
         records = synthetic_records()
@@ -96,21 +148,17 @@ def load_records(config: Config) -> tuple[list[Record], dict]:
 
     root = Path(config.data_dir).resolve()
     records_file = root / "RECORDS"
-    if not records_file.is_file():
-        raise ValueError(f"Missing {records_file}. Extract the WFDB dataset and point data_dir to that folder.")
-    names = sorted(line.strip() for line in records_file.read_text(encoding="utf-8").splitlines() if line.strip())
-    if (not names or len(set(names)) != len(names)
-            or any(name in (".", "..") or "/" in name or "\\" in name for name in names)):
-        raise ValueError("RECORDS must list distinct, flat local record IDs.")
+    names = record_names(root, config.dataset)
     if config.dataset == "mitdb":
-        if set(names) != MITDB_RECORDS:
-            raise ValueError("MIT-BIH requires the complete official 48-record list. Use wfdb with a group CSV for subsets.")
         groups = {name: f"mitdb:{'201-202' if name in ('201', '202') else name}" for name in names}
         group_source = MITDB_NOTES
-    else:
+    elif config.dataset == "wfdb":
         group_file = Path(config.groups_csv).resolve()
         groups = read_group_map(group_file, names)
         group_source = {"file": str(group_file), "sha256": sha256_file(group_file)}
+    else:
+        groups = {}
+        group_source = "Patient or Holter links were not resolved. Evaluated as one external cohort by record."
 
     records = []
     inventory = {}
@@ -118,9 +166,6 @@ def load_records(config: Config) -> tuple[list[Record], dict]:
         prefix = root / name
         header_path = root / f"{name}.hea"
         annotation_path = root / f"{name}.atr"
-        for path in (header_path, annotation_path):
-            if not path.is_file():
-                raise ValueError(f"Missing WFDB file {path}.")
         header = wfdb.rdheader(str(prefix))
         if not isinstance(header, wfdb.Record):
             raise ValueError(f"{name} needs a single-segment WFDB record.")
@@ -130,11 +175,10 @@ def load_records(config: Config) -> tuple[list[Record], dict]:
         for path in signal_paths:
             if path.parent != root or not path.is_file():
                 raise ValueError(f"Missing or nonlocal WFDB signal file for {name}: {path}.")
-        channel_names = {lead.strip().upper(): index for index, lead in enumerate(header.sig_name)}
-        channel = next((channel_names[lead] for lead in ("MLII", "II") if lead in channel_names), None)
+        channel = select_channel(config.dataset, name, header.sig_name)
         annotations = wfdb.rdann(str(prefix), "atr")
         entry = {
-            "group": groups[name], "frequency_hz": header.fs, "signal_samples": header.sig_len,
+            "group": groups.get(name), "frequency_hz": header.fs, "signal_samples": header.sig_len,
             "available_leads": header.sig_name, "annotation_symbols": dict(Counter(annotations.symbol)),
             "files_sha256": {
                 path.name: sha256_file(path)
@@ -143,7 +187,7 @@ def load_records(config: Config) -> tuple[list[Record], dict]:
         }
         inventory[name] = entry
         if channel is None:
-            entry["exclusion"] = "no MLII or lead II"
+            entry["exclusion"] = "no supported lead for this dataset profile"
             continue
         unit = header.units[channel]
         entry["lead"] = header.sig_name[channel]
@@ -157,14 +201,17 @@ def load_records(config: Config) -> tuple[list[Record], dict]:
         if not np.isfinite(signal).all():
             entry["exclusion"] = "nonfinite signal"
             continue
-        records.append(Record(name, groups[name], header.fs, signal, annotations.sample, tuple(annotations.symbol)))
+        records.append(Record(name, groups.get(name), header.fs, signal, annotations.sample,
+                              tuple(annotations.symbol), header.sig_name[channel]))
     manifest = {
         "name": config.dataset, "path": str(root), "group_source": group_source,
-        "listed_records": len(names), "record_list_sha256": sha256_file(records_file),
+        "listed_records": len(names),
+        "record_list_source": "RECORDS" if records_file.is_file() else "header filenames",
+        "record_list_sha256": sha256_file(records_file) if records_file.is_file() else None,
         "inventory": inventory,
     }
-    if config.dataset == "mitdb":
-        manifest["expected_release"] = MITDB_VERSION
+    if config.dataset in RELEASE_RECORD_COUNTS:
+        manifest["expected_release"] = "1.0.0"
     return records, manifest
 
 
@@ -258,6 +305,7 @@ def extract_features(record: Record, config: Config) -> tuple[list[np.ndarray], 
         rows.append({
             "observation_id": f"{config.dataset}:{record.id}:{sample}",
             "dataset": config.dataset, "record_id": record.id, "group_id": record.group,
+            "lead": record.lead,
             "annotation": symbol, "annotation_group": group, "original_sample": sample,
             "resampled_sample": int(center), "label": int(group != "N"),
         })
@@ -281,26 +329,22 @@ def allocate_clients(rows: list[dict], training: np.ndarray, max_clients: int, s
     return tuple(np.array(sorted(indices), dtype=np.int64) for indices in members)
 
 
-def prepare(config: Config) -> Observations:
-    records, manifest = load_records(config)
-    counts, record_counts = {}, {}
-    for record in records:
-        eligible = np.array(eligible_counts(record, config))
-        record_counts[record.id] = eligible
-        if eligible.sum():
-            counts.setdefault(record.group, np.zeros(2, dtype=np.int64))
-            counts[record.group] += eligible
-    membership = split_groups(counts, config)
+def assemble_beats(
+    records: list[Record], manifest: dict, config: Config,
+    counts: dict[str, tuple[int, int]], split_by_record: dict[str, str],
+) -> BeatTable:
     features, rows = [], []
     for record in records:
         entry = manifest["inventory"][record.id]
-        if not record_counts[record.id].sum():
+        expected_beats = sum(counts[record.id])
+        if not expected_beats:
+            entry["eligible_beats"] = 0
             entry["exclusion"] = "no eligible beats with complete windows"
             continue
         vectors, observations, excluded = extract_features(record, config)
-        if len(vectors) != record_counts[record.id].sum():
+        if len(vectors) != expected_beats:
             raise RuntimeError(f"Beat counts changed during extraction for {record.id}.")
-        split = membership[record.group]
+        split = split_by_record[record.id]
         entry.update({
             "eligible_beats": len(observations), "excluded_events": dict(excluded), "split": split,
             "eligible_by_annotation_group": dict(Counter(row["annotation_group"] for row in observations)),
@@ -309,28 +353,75 @@ def prepare(config: Config) -> Observations:
             row["split"] = split
         rows.extend(observations)
         features.extend(vectors)
+    if not rows:
+        exclusions = Counter(entry.get("exclusion", "record unavailable") for entry in manifest["inventory"].values())
+        raise ValueError(f"No eligible beats in {config.dataset}. Record exclusions {dict(exclusions)}.")
     if len({row["observation_id"] for row in rows}) != len(rows):
         raise ValueError("Duplicate eligible ECG annotation locations were found.")
     labels = np.array([row["label"] for row in rows], dtype=np.int64)
-    splits = {
-        name: np.flatnonzero([row["split"] == name for row in rows])
-        for name in ("train", "validation", "test")
-    }
-    training = splits["train"]
-    clients = allocate_clients(rows, training, config.clients, config.split_seed)
-    raw = np.stack(features)
-    imputer = SimpleImputer(strategy="median", keep_empty_features=True).fit(raw[training])
-    imputed = imputer.transform(raw)
-    scaler = StandardScaler().fit(imputed[training])
-    scaled = scaler.transform(imputed).astype(np.float32)
-    if not np.isfinite(scaled).all():
-        raise ValueError("Nonfinite ECG features remain after imputation and scaling.")
-    transform = {
-        "feature_names": FEATURE_NAMES, "fitted_on_split": "train", "fitted_observations": len(training),
+    manifest["scored_records"] = sum(bool(entry.get("eligible_beats")) for entry in manifest["inventory"].values())
+    return BeatTable(np.stack(features), labels, rows, manifest)
+
+
+def fit_feature_transform(training_features: np.ndarray) -> dict:
+    imputer = SimpleImputer(strategy="median", keep_empty_features=True).fit(training_features)
+    scaler = StandardScaler().fit(imputer.transform(training_features))
+    return {
+        "feature_names": FEATURE_NAMES, "fitted_on_split": "train", "fitted_observations": len(training_features),
         "imputation_median": imputer.statistics_.tolist(),
         "scaling_mean": scaler.mean_.tolist(), "scaling_std": scaler.scale_.tolist(),
     }
-    return Observations(scaled, labels, rows, splits, clients, manifest, transform)
+
+
+def apply_feature_transform(features: np.ndarray, transform: dict) -> np.ndarray:
+    if tuple(transform.get("feature_names", ())) != FEATURE_NAMES or transform.get("fitted_on_split") != "train":
+        raise ValueError("The saved training transform does not match the current ECG feature schema.")
+    try:
+        median, mean, scale = (np.asarray(transform[key], dtype=np.float64)
+                               for key in ("imputation_median", "scaling_mean", "scaling_std"))
+    except (KeyError, TypeError, ValueError) as error:
+        raise ValueError("The saved training transform is missing valid imputation or scaling statistics.") from error
+    if any(values.shape != (len(FEATURE_NAMES),) or not np.isfinite(values).all() for values in (median, mean, scale)):
+        raise ValueError("Invalid feature statistics in the saved training transform.")
+    if np.any(scale <= 0):
+        raise ValueError("The saved training transform must have positive scaling factors.")
+    scaled = ((np.where(np.isnan(features), median, features) - mean) / scale).astype(np.float32)
+    if not np.isfinite(scaled).all():
+        raise ValueError("Nonfinite ECG features remain after imputation and scaling.")
+    return scaled
+
+
+def prepare(config: Config) -> Observations:
+    records, manifest = load_records(config)
+    counts = {record.id: eligible_counts(record, config) for record in records}
+    group_counts = {}
+    for record in records:
+        if sum(counts[record.id]):
+            group_counts.setdefault(record.group, np.zeros(2, dtype=np.int64))
+            group_counts[record.group] += counts[record.id]
+    membership = split_groups(group_counts, config)
+    beat_table = assemble_beats(records, manifest, config, counts, {
+        record.id: membership[record.group] for record in records if sum(counts[record.id])
+    })
+    splits = {
+        name: np.flatnonzero([row["split"] == name for row in beat_table.rows])
+        for name in ("train", "validation", "test")
+    }
+    training = splits["train"]
+    clients = allocate_clients(beat_table.rows, training, config.clients, config.split_seed)
+    transform = fit_feature_transform(beat_table.features[training])
+    return Observations(apply_feature_transform(beat_table.features, transform), beat_table.labels, beat_table.rows,
+                        beat_table.manifest, splits, clients, transform)
+
+
+def prepare_external(config: Config, dataset: str, root: Path, transform: dict) -> BeatTable:
+    if dataset not in EXTERNAL_DATASETS:
+        raise ValueError(f"Unknown external ECG dataset {dataset}.")
+    cohort_config = replace(config, dataset=dataset, data_dir=str(root), groups_csv=None)
+    records, manifest = load_records(cohort_config)
+    counts = {record.id: eligible_counts(record, cohort_config) for record in records}
+    beats = assemble_beats(records, manifest, cohort_config, counts, {record.id: "external" for record in records})
+    return replace(beats, features=apply_feature_transform(beats.features, transform))
 
 
 def synthetic_records() -> list[Record]:

@@ -11,16 +11,19 @@ uv run --locked python -m compileall -q feduab_ecg tests
 
 ## Automated checks
 
-All 10 tests passed. They cover:
+All 11 tests passed. They cover:
 
 - Group-disjoint splits, exactly-once assignment to clients and train-only scaling.
 - Actual WFDB file reads on generated 360 Hz records, including shared group IDs, expected resampled positions, boundary and label exclusions, file hashing, and missing input errors.
+- The full three-cohort entry point uses generated WFDB files with the 48/78/75-record layouts and 360/128/257 Hz rates. It trains all six models, reloads their selected checkpoints, evaluates every eligible external beat, and checks the cross-dataset comparison. A separate validation invocation repeats SVDB predictions without fitting a transform or retraining. The test also checks the MIT-BIH shared group, lead selection, and rejection of a missing annotation file.
 - Analytic Gaussian conflation, agreement with the archived FedUAB server on unequal sample counts, and stability at extreme dispersion values.
 - Gradient flow through posterior means and dispersions, probability averaging, variance decomposition and single-class metric handling.
 - Two end-to-end CPU experiments with identical splits, client schedules, test probabilities and metrics for a fixed seed. The tests also verify validation-only checkpoint selection, posterior parameter updates and payload calculations.
 - One local-training, aggregation and global-evaluation round for the archived FedAvg and FedUAB servers using generated MNIST-shaped tensors. The paper's image data, original partitioner and Excel export were outside that check.
 
 The original server logged pandas chained-assignment warnings. With pandas 3 the archived metric table stayed empty, so the lockfile constrains pandas to 2.x for the reference-code check. The ECG experiment writes its own CSV and JSON directly.
+
+The documented two-round and 100-round configs both completed on the generated WFDB fixtures. The full config ran all six methods and scored 2,671 SVDB-layout beats and 2,572 INCART-layout beats. The archive's `smoke-evidence/` directory contains the logs and comparison tables. The fixtures reuse generated waveform patterns to exercise file handling, training, checkpoint restoration and scoring.
 
 ## Synthetic ECG run
 
@@ -35,4 +38,4 @@ The run processed 478 eligible beats from 14 generated recordings in 13 groups. 
 | FedProx | 0.1555 | 0.2840 |
 | FedUAB | 0.3069 | 0.3210 |
 
-These values describe a short software check on generated signals. Real MIT-BIH validation remains pending because the cloud egress proxy returned HTTP 403 for PhysioNet and the supplied files did not contain WFDB recordings. The release contains a two-round MIT-BIH config for use with the local official dataset.
+These values describe a short software check on generated signals. The 48/78/75-record integration test also uses generated signals. Performance on the actual PhysioNet releases is still unverified because the user's extracted WFDB files are on their Mac and the cloud proxy denies PhysioNet access. The two-round config can check the existing local copies before the 100-round comparison.

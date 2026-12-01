@@ -1,5 +1,6 @@
 """Shared binary classification, calibration, and posterior predictive metrics."""
 
+from collections.abc import Iterable
 from dataclasses import dataclass
 
 import numpy as np
@@ -17,16 +18,33 @@ def entropy(probability: np.ndarray) -> np.ndarray:
     return -xlogy(probability, probability) - xlogy(1 - probability, 1 - probability)
 
 
-def posterior_prediction(draws: np.ndarray) -> Prediction:
-    if draws.ndim != 2 or draws.shape[0] < 2:
+def posterior_prediction(draws: Iterable[np.ndarray]) -> Prediction:
+    # Welford's online variance keeps memory proportional to observations, independent of draw count.
+    count = 0
+    for count, draw in enumerate(draws, start=1):
+        probabilities = np.asarray(draw, dtype=np.float64)
+        if count == 1:
+            if probabilities.ndim != 1 or not probabilities.size:
+                raise ValueError("Each posterior draw must provide a probability per observation.")
+            mean = np.zeros_like(probabilities)
+            squared_deviation = np.zeros_like(probabilities)
+            aleatoric = np.zeros_like(probabilities)
+            conditional_entropy = np.zeros_like(probabilities)
+        if probabilities.shape != mean.shape:
+            raise ValueError("Posterior draws must cover the same observations.")
+        delta = probabilities - mean
+        mean += delta / count
+        squared_deviation += delta * (probabilities - mean)
+        aleatoric += probabilities * (1 - probabilities)
+        conditional_entropy += entropy(probabilities)
+    if count < 2:
         raise ValueError("Posterior predictions require at least two draws per observation.")
-    mean = draws.mean(axis=0, dtype=np.float64)
     predictive_entropy = entropy(mean)
     return Prediction(mean, {
-        "aleatoric_variance": (draws * (1 - draws)).mean(axis=0, dtype=np.float64),
-        "epistemic_variance": draws.var(axis=0, dtype=np.float64),
+        "aleatoric_variance": aleatoric / count,
+        "epistemic_variance": squared_deviation / count,
         "predictive_entropy": predictive_entropy,
-        "mutual_information": np.maximum(0, predictive_entropy - entropy(draws).mean(axis=0)),
+        "mutual_information": np.maximum(0, predictive_entropy - conditional_entropy / count),
     })
 
 

@@ -1,11 +1,11 @@
 # FedUAB ECG baselines
 
-Run centralized logistic regression, random forest and an MLP alongside FedAvg, FedProx and FedUAB for offline ECG beat classification. All methods in a run share ECG features, observation IDs and group-disjoint train, validation and test splits. The federated methods also share the training clients and their round-by-round participation schedule.
+Run centralized logistic regression, random forest and an MLP alongside FedAvg, FedProx and FedUAB for offline ECG beat classification. Train and select models on MIT-BIH, and measure how they transfer to SVDB and INCART. All methods use the same ECG features and observations. The federated methods also share the training clients and their participation schedule.
 
 ## Downloads
 
-- [FedUAB ECG v0.2 source and smoke-test results](downloads/FedUAB-main-ECG-v0.2.zip)
-- [Original FedUAB source archive](reference/FedUAB-main.zip)
+- [FedUAB ECG v0.3 full source and smoke-test results](https://github.com/vvanhieu/icdcs_bflvqnn/raw/refs/heads/main/downloads/FedUAB-main-ECG-v0.3.zip)
+- [Original FedUAB source archive](https://github.com/vvanhieu/icdcs_bflvqnn/raw/refs/heads/main/reference/FedUAB-main.zip)
 
 ## Setup and CPU smoke test
 
@@ -19,17 +19,40 @@ uv run --locked python -m feduab_ecg --config configs/smoke.json
 
 The smoke config generates ECG-like signals locally and runs two federated rounds. Look for `status.json` with state `completed` and `comparison.csv` under the printed run directory. The locked install uses a CPU PyTorch wheel on Linux and Windows. The cloud validation used Linux x86-64.
 
-## Run on local PhysioNet data
+## Train on MIT-BIH and validate on SVDB and INCART
 
-1. Download the official MIT-BIH Arrhythmia Database 1.0.0 and extract it so `data/mitdb/RECORDS` and files such as `data/mitdb/100.hea`, `100.dat` and `100.atr` are present. Use `data_dir` in the config for a different location. Paths in configs are relative to the working directory. [PhysioNet MIT-BIH dataset](https://physionet.org/content/mitdb/1.0.0/)
-2. Run the two-round check on the full local dataset, then use the longer comparison config when ready.
+Keep the three PhysioNet 1.0.0 folders together. Each folder should contain the extracted `.hea`, `.dat` and `.atr` files directly. Set `DATA_ROOT` to the actual parent if these folders are outside the current project.
 
-```sh
-uv run --locked python -m feduab_ecg --config configs/mitdb-smoke.json
-uv run --locked python -m feduab_ecg --config configs/mitdb.json
+```text
+data/
+├── mit-bih-arrhythmia-database-1.0.0/
+├── mit-bih-supraventricular-arrhythmia-database-1.0.0/
+└── incartdb-1.0.0/
 ```
 
-The `mitdb` profile checks the complete record list and groups the documented repeat-subject records 201 and 202 together. The loader records lead availability, annotation counts, exclusion reasons and SHA-256 fingerprints of the local files. The release field identifies the expected dataset release. [MIT-BIH directory introduction](https://physionet.org/physiobank/database/html/mitdbdir/intro.htm)
+Check all three datasets with the two-round config. The full comparison uses all six methods and 100 federated rounds. Both commands process every eligible observation in the three releases.
+
+```sh
+DATA_ROOT="data"
+uv run --locked python -m feduab_ecg --config configs/mitdb-smoke.json --data-root "$DATA_ROOT" --external svdb incartdb
+uv run --locked python -m feduab_ecg --config configs/mitdb.json --data-root "$DATA_ROOT" --external svdb incartdb
+```
+
+To train MIT-BIH by itself, omit `--external`. You can then run external validation from the printed MIT-BIH run directory. Use a run produced by this project. Pass `--external svdb` or `--external incartdb` to evaluate only one cohort.
+
+```sh
+uv run --locked python -m feduab_ecg --validate-run "results/mitdb/<run-id>" --data-root "$DATA_ROOT"
+```
+
+The external `comparison.csv` includes MIT-BIH held-out results alongside SVDB and INCART results, with the checkpoint selected on MIT-BIH. The external stages reuse that checkpoint, the MIT-BIH training medians and scaling statistics, and the original threshold. Each external directory contains a dataset inventory, calibration bins, metrics and per-beat predictions. Its `protocol.json` records the used checkpoint and transform hashes. Results appear in `results/mitdb/<run-id>/external/<validation-id>/`.
+
+| Dataset | Expected records | Channel selection |
+| --- | ---: | --- |
+| [MIT-BIH Arrhythmia](https://physionet.org/content/mitdb/1.0.0/) | 48 | MLII or II, with V5 for records 102 and 104 when needed |
+| [MIT-BIH Supraventricular Arrhythmia](https://physionet.org/content/svdb/1.0.0/) | 78 | MLII or II if named, otherwise ECG1 or the first recorded channel |
+| [St Petersburg INCART](https://physionet.org/content/incartdb/1.0.0/) | 75 | Lead II, with MLII accepted if identified |
+
+The loader uses the release's `RECORDS` list when present and checks the complete record count and required files. The manifest shows the actual selected channel, source sampling rate, beat counts, exclusion reasons and file fingerprints. MIT-BIH records 201 and 202 share a group. The external scores are beat-level, with record coverage reported and patient or source-Holter links unresolved. SVDB's generic channel label and MIT-BIH's V5 fallback represent lead differences. [MIT-BIH directory introduction](https://physionet.org/physiobank/database/html/mitdbdir/intro.htm)
 
 For another compatible local dataset or a subset, set `"dataset": "wfdb"`, `"data_dir"` and `"groups_csv"`. Supply flat, single-segment WFDB records with `.atr` annotations and a `RECORDS` file. The CSV must contain `record_id,group_id` and map every listed record exactly once. Use a verified patient or recording group and reuse its ID across all matching records. This profile treats grouping as user-supplied provenance. The loader requires lead II or MLII and a supported physical unit.
 

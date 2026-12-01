@@ -1,5 +1,6 @@
 """Run matched comparisons and save the evidence needed to audit each run."""
 
+from collections.abc import Iterable
 from dataclasses import asdict
 import csv
 from datetime import datetime, timezone
@@ -16,22 +17,31 @@ import joblib
 import numpy as np
 import torch
 
-from .config import Config, FEDERATED
+from .config import Config, FEDERATED, TABULAR
 from .data import Observations, prepare, sha256_file
 from .metrics import Prediction, score
-from .training import derive_seed, fit_neural, fit_tabular, predict_torch
+from .training import derive_seed, fit_neural, fit_tabular, predict_model
+
+
+COMPARISON_METRICS = (
+    "average_precision", "auroc", "balanced_accuracy", "sensitivity", "specificity",
+    "negative_log_likelihood", "brier", "ece",
+)
 
 
 def write_json(path: Path, data: object) -> None:
     path.write_text(json.dumps(data, indent=2, allow_nan=False) + "\n", encoding="utf-8")
 
 
-def write_csv(path: Path, rows: list[dict]) -> None:
-    if not rows:
+def write_csv(path: Path, rows: Iterable[dict]) -> None:
+    rows = iter(rows)
+    first = next(rows, None)
+    if first is None:
         return
     with path.open("w", encoding="utf-8", newline="") as stream:
-        writer = csv.DictWriter(stream, fieldnames=list(rows[0]))
+        writer = csv.DictWriter(stream, fieldnames=list(first))
         writer.writeheader()
+        writer.writerow(first)
         writer.writerows(rows)
 
 
@@ -56,10 +66,10 @@ def environment(device: torch.device) -> dict:
 
 def save_data_manifests(run_dir: Path, observations: Observations, schedule: list[list[int]]) -> None:
     client_by_row = {int(index): client for client, indices in enumerate(observations.clients) for index in indices}
-    write_csv(run_dir / "observation_splits.csv", [
+    write_csv(run_dir / "observation_splits.csv", (
         {**row, "client": client_by_row.get(index)}
         for index, row in enumerate(observations.rows)
-    ])
+    ))
     write_json(run_dir / "splits.json", {
         split: {
             "observations": len(indices), "positives": int(observations.labels[indices].sum()),
@@ -84,8 +94,7 @@ def save_data_manifests(run_dir: Path, observations: Observations, schedule: lis
     write_json(run_dir / "transform.json", observations.transform)
 
 
-def run(config: Config, output: Path) -> Path:
-    config.validate()
+def setup_device(config: Config) -> torch.device:
     if config.device == "cuda":
         if not torch.cuda.is_available():
             raise ValueError("CUDA is unavailable in this PyTorch installation. Set device to cpu.")
@@ -93,9 +102,37 @@ def run(config: Config, output: Path) -> Path:
     device = torch.device("cuda:0" if config.device == "cuda" else "cpu")
     torch.set_num_threads(config.cpu_threads)
     torch.use_deterministic_algorithms(True)
+    return device
+
+
+def create_run_directory(parent: Path) -> Path:
     timestamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-    run_dir = output / config.dataset / f"{timestamp}-{uuid4().hex[:8]}"
+    run_dir = parent / f"{timestamp}-{uuid4().hex[:8]}"
     run_dir.mkdir(parents=True, exist_ok=False)
+    return run_dir
+
+
+def save_evaluation(
+    output: Path, labels: np.ndarray, prediction: Prediction, rows: Iterable[dict],
+    config: Config, threshold: float,
+) -> dict:
+    metrics, bins = score(labels, prediction, config.calibration_bins, threshold)
+    write_csv(output / "predictions.csv", (
+        {
+            **row, "positive_probability": float(probability), "predicted_label": int(probability >= threshold),
+            **({name: float(values[index]) for name, values in prediction.uncertainty.items()}
+               if prediction.uncertainty is not None else {}),
+        }
+        for index, (row, probability) in enumerate(zip(rows, prediction.probability, strict=True))
+    ))
+    write_csv(output / "calibration_bins.csv", bins)
+    return metrics
+
+
+def run(config: Config, output: Path) -> Path:
+    config.validate()
+    device = setup_device(config)
+    run_dir = create_run_directory(output / config.dataset)
     print(f"Run directory {run_dir}", flush=True)
     write_json(run_dir / "status.json", {"state": "running"})
     try:
@@ -115,6 +152,7 @@ def execute(config: Config, device: torch.device, run_dir: Path) -> None:
             resolved[name] = str(Path(resolved[name]).resolve())
     write_json(run_dir / "config.json", resolved)
     write_json(run_dir / "environment.json", environment(device))
+    print(f"Preparing {config.dataset} ECG features...", flush=True)
     observations = prepare(config)
     n_clients = len(observations.clients)
     num_participants = min(n_clients, config.clients_per_round)
@@ -134,28 +172,16 @@ def execute(config: Config, device: torch.device, run_dir: Path) -> None:
         method_start = perf_counter()
         method_dir = run_dir / method
         method_dir.mkdir()
-        tabular = method in ("logistic", "random_forest")
+        tabular = method in TABULAR
         if tabular:
             fitted = fit_tabular(method, observations, config)
-            inference_started = perf_counter()
-            predicted = Prediction(fitted.model.predict_proba(observations.features[test])[:, 1])
         else:
             fitted = fit_neural(method, observations, config, features, labels, schedule)
-            inference_started = perf_counter()
-            predicted = predict_torch(fitted.model, features[test], config, derive_seed(config.seed, 64))
+        inference_started = perf_counter()
+        predicted = predict_model(fitted.model, observations.features[test], config, device, derive_seed(config.seed, 64))
         inference_seconds = perf_counter() - inference_started
-        metrics, bins = score(observations.labels[test], predicted, config.calibration_bins)
-        predictions = []
-        for row_number, index in enumerate(test):
-            probability = float(predicted.probability[row_number])
-            predictions.append({
-                **observations.rows[index], "positive_probability": probability,
-                "predicted_label": int(probability >= metrics["threshold"]),
-                **({name: float(values[row_number]) for name, values in predicted.uncertainty.items()}
-                   if predicted.uncertainty is not None else {}),
-            })
-        write_csv(method_dir / "predictions.csv", predictions)
-        write_csv(method_dir / "calibration_bins.csv", bins)
+        metrics = save_evaluation(method_dir, observations.labels[test], predicted,
+                                  (observations.rows[index] for index in test), config, fitted.validation["threshold"])
         write_csv(method_dir / "history.csv", fitted.history)
         write_csv(method_dir / "client_history.csv", fitted.client_history)
         if tabular:
@@ -177,10 +203,7 @@ def execute(config: Config, device: torch.device, run_dir: Path) -> None:
         summary.append({
             "method": method, "best_step": fitted.best_step,
             "validation_average_precision": fitted.validation["average_precision"],
-            **{f"test_{name}": metrics[name] for name in (
-                "average_precision", "auroc", "balanced_accuracy", "sensitivity", "specificity",
-                "negative_log_likelihood", "brier", "ece",
-            )},
+            **{f"test_{name}": metrics[name] for name in COMPARISON_METRICS},
             **resources,
         })
         print(f"  validation AP {fitted.validation['average_precision']:.4f} | test AP {metrics['average_precision']:.4f}",

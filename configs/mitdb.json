@@ -1,6 +1,6 @@
 {
   "dataset": "mitdb",
-  "data_dir": "data/mitdb",
+  "data_dir": "data/mit-bih-arrhythmia-database-1.0.0",
   "methods": ["logistic", "random_forest", "mlp", "fedavg", "fedprox", "feduab"],
   "split_seed": 42,
   "seed": 42,

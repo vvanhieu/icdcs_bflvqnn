@@ -8,6 +8,7 @@ from pathlib import Path
 
 METHODS = ("logistic", "random_forest", "mlp", "fedavg", "fedprox", "feduab")
 FEDERATED = frozenset(("fedavg", "fedprox", "feduab"))
+TABULAR = frozenset(("logistic", "random_forest"))
 
 
 @dataclass(frozen=True)
