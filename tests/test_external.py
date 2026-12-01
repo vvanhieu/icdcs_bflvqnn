@@ -62,13 +62,24 @@ class ExternalValidationTests(unittest.TestCase):
         with TemporaryDirectory() as directory, redirect_stdout(io.StringIO()):
             root = Path(directory)
             data = root / "data"
+            folders = {
+                "mitdb": data / "mitdb",
+                "svdb": data / "physionet.org" / "files" / "svdb" / "1.0.0",
+                "incartdb": data / DATASET_DIRECTORIES["incartdb"] / "wfdb",
+            }
             eligible = {
-                "mitdb": write_recordings(data / DATASET_DIRECTORIES["mitdb"], "mitdb", sorted(MITDB_RECORDS), 360),
-                "svdb": write_recordings(data / DATASET_DIRECTORIES["svdb"], "svdb",
+                "mitdb": write_recordings(folders["mitdb"], "mitdb", sorted(MITDB_RECORDS), 360),
+                "svdb": write_recordings(folders["svdb"], "svdb",
                                          [str(number) for number in range(800, 878)], 128),
-                "incartdb": write_recordings(data / DATASET_DIRECTORIES["incartdb"], "incartdb",
+                "incartdb": write_recordings(folders["incartdb"], "incartdb",
                                              sorted(INCART_RECORDS), 257),
             }
+            diagnostics = io.StringIO()
+            with patch("sys.argv", ["feduab_ecg", "--check-data", "--data-root", str(data)]), redirect_stdout(diagnostics):
+                main()
+            for dataset, folder in folders.items():
+                self.assertIn(f"{dataset} OK", diagnostics.getvalue())
+                self.assertIn(str(folder.resolve()), diagnostics.getvalue())
             config_file = root / "settings.json"
             config_file.write_text(json.dumps({
                 "dataset": "mitdb", "data_dir": "overridden-by-cli", "rounds": 2, "central_epochs": 1,
@@ -125,11 +136,11 @@ class ExternalValidationTests(unittest.TestCase):
                 main()
             repeated_run, = set((training_run / "external").iterdir()) - {validation_run}
             self.assertEqual(read_json(repeated_run / "protocol.json"), protocol | {
-                "cohorts": {"svdb": str(data / DATASET_DIRECTORIES["svdb"])},
+                "cohorts": {"svdb": str(folders["svdb"].resolve())},
             })
             self.assertEqual(read_csv(repeated_run / "svdb" / "feduab" / "predictions.csv"),
                              read_csv(validation_run / "svdb" / "feduab" / "predictions.csv"))
 
-            (data / DATASET_DIRECTORIES["svdb"] / "800.atr").unlink()
+            (folders["svdb"] / "800.atr").unlink()
             with self.assertRaisesRegex(ValueError, "Missing WFDB file .*800[.]atr"):
                 cohort_paths(data, ("svdb",))

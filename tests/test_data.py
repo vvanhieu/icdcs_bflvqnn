@@ -9,7 +9,7 @@ from scipy.signal import resample_poly
 import wfdb
 
 from feduab_ecg.config import Config
-from feduab_ecg.data import beat_positions, load_records, prepare, synthetic_records
+from feduab_ecg.data import beat_positions, load_records, prepare, resolve_dataset_folder, synthetic_records
 
 
 class DataTests(unittest.TestCase):
@@ -74,3 +74,22 @@ class DataTests(unittest.TestCase):
             config = replace(Config(), dataset="mitdb", data_dir=directory)
             with self.assertRaisesRegex(ValueError, "Missing .*RECORDS"):
                 prepare(config)
+
+    def test_dataset_folder_diagnostics_and_explicit_override(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            with self.assertRaisesRegex(ValueError, "Data root is missing or inaccessible"):
+                resolve_dataset_folder(root / "missing", "svdb")
+            (root / "unzipped-data").mkdir()
+            with self.assertRaisesRegex(ValueError, "Could not find svdb.*unzipped-data.*--svdb-dir"):
+                resolve_dataset_folder(root, "svdb")
+
+            first, second = root / "svdb", root / "svdb-1.0.0"
+            for folder in (first, second):
+                folder.mkdir()
+                for record in range(800, 878):
+                    for suffix in ("hea", "atr", "dat"):
+                        (folder / f"{record}.{suffix}").touch()
+            with self.assertRaisesRegex(ValueError, "multiple complete svdb folders.*--svdb-dir"):
+                resolve_dataset_folder(root, "svdb")
+            self.assertEqual(resolve_dataset_folder(root, "svdb", explicit=second), second)

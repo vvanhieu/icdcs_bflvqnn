@@ -4,7 +4,7 @@ Run centralized logistic regression, random forest and an MLP alongside FedAvg, 
 
 ## Downloads
 
-- [FedUAB ECG v0.3 full source and smoke-test results](https://github.com/vvanhieu/icdcs_bflvqnn/raw/refs/heads/main/downloads/FedUAB-main-ECG-v0.3.zip)
+- [FedUAB ECG v0.3.1 full source and smoke-test results](https://github.com/vvanhieu/icdcs_bflvqnn/raw/refs/heads/main/downloads/FedUAB-main-ECG-v0.3.1.zip)
 - [Original FedUAB source archive](https://github.com/vvanhieu/icdcs_bflvqnn/raw/refs/heads/main/reference/FedUAB-main.zip)
 
 ## Setup and CPU smoke test
@@ -30,10 +30,16 @@ data/
 └── incartdb-1.0.0/
 ```
 
-Check all three datasets with the two-round config. The full comparison uses all six methods and 100 federated rounds. Both commands process every eligible observation in the three releases.
+Check the paths and required files before launching training. The check prints the resolved record folder for each dataset. The loader accepts the short names `mitdb`, `svdb` and `incartdb`, versioned names such as `svdb-1.0.0`, and nested PhysioNet download folders. If a dataset is stored elsewhere or there are two complete copies, pass its exact WFDB file directory using `--mitdb-dir`, `--svdb-dir` or `--incartdb-dir`. Use the same folder options when running training or external validation.
 
 ```sh
 DATA_ROOT="data"
+uv run --locked python -m feduab_ecg --check-data --data-root "$DATA_ROOT"
+```
+
+Run the two-round config first as a quick workflow check. The full comparison uses all six methods and 100 federated rounds. Both commands process every eligible observation in the three releases.
+
+```sh
 uv run --locked python -m feduab_ecg --config configs/mitdb-smoke.json --data-root "$DATA_ROOT" --external svdb incartdb
 uv run --locked python -m feduab_ecg --config configs/mitdb.json --data-root "$DATA_ROOT" --external svdb incartdb
 ```

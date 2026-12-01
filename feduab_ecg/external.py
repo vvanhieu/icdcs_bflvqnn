@@ -8,20 +8,18 @@ import joblib
 import torch
 
 from .config import Config, TABULAR
-from .data import DATASET_DIRECTORIES, EXTERNAL_DATASETS, prepare_external, record_names, sha256_file
+from .data import EXTERNAL_DATASETS, prepare_external, resolve_dataset_folder, sha256_file
 from .experiment import (
     COMPARISON_METRICS, create_run_directory, environment, save_evaluation, setup_device, write_csv, write_json,
 )
 from .training import derive_seed, make_neural_model, predict_model
 
 
-def cohort_paths(data_root: Path, datasets: tuple[str, ...]) -> dict[str, Path]:
+def cohort_paths(data_root: Path, datasets: tuple[str, ...], overrides: dict[str, Path] | None = None) -> dict[str, Path]:
     if not datasets or len(set(datasets)) != len(datasets) or any(name not in EXTERNAL_DATASETS for name in datasets):
         raise ValueError("Choose SVDB, INCART, or both as external datasets without duplicates.")
-    paths = {dataset: (data_root / DATASET_DIRECTORIES[dataset]).resolve() for dataset in datasets}
-    for dataset, path in paths.items():
-        record_names(path, dataset)
-    return paths
+    overrides = overrides or {}
+    return {dataset: resolve_dataset_folder(data_root, dataset, overrides.get(dataset)) for dataset in datasets}
 
 
 def validation_row(

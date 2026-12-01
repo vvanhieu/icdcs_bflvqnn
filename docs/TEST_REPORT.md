@@ -11,11 +11,12 @@ uv run --locked python -m compileall -q feduab_ecg tests
 
 ## Automated checks
 
-All 11 tests passed. They cover:
+All 12 tests passed. They cover:
 
 - Group-disjoint splits, exactly-once assignment to clients and train-only scaling.
 - Actual WFDB file reads on generated 360 Hz records, including shared group IDs, expected resampled positions, boundary and label exclusions, file hashing, and missing input errors.
-- The full three-cohort entry point uses generated WFDB files with the 48/78/75-record layouts and 360/128/257 Hz rates. It trains all six models, reloads their selected checkpoints, evaluates every eligible external beat, and checks the cross-dataset comparison. A separate validation invocation repeats SVDB predictions without fitting a transform or retraining. The test also checks the MIT-BIH shared group, lead selection, and rejection of a missing annotation file.
+- The full three-cohort entry point uses generated WFDB files with the 48/78/75-record layouts and 360/128/257 Hz rates. The CLI resolves a short MIT-BIH folder and nested SVDB and INCART folders, then trains all six models, reloads their selected checkpoints, evaluates every eligible external beat, and checks the comparison. A separate validation invocation repeats SVDB predictions from the saved checkpoints and transform. The test also checks the MIT-BIH shared group, lead selection, and rejection of a missing annotation file.
+- The dataset path check reports a missing root, lists available folders when a named dataset is absent, and requires an explicit path to choose between complete copies.
 - Analytic Gaussian conflation, agreement with the archived FedUAB server on unequal sample counts, and stability at extreme dispersion values.
 - Gradient flow through posterior means and dispersions, probability averaging, variance decomposition and single-class metric handling.
 - Two end-to-end CPU experiments with identical splits, client schedules, test probabilities and metrics for a fixed seed. The tests also verify validation-only checkpoint selection, posterior parameter updates and payload calculations.
@@ -23,7 +24,7 @@ All 11 tests passed. They cover:
 
 The original server logged pandas chained-assignment warnings. With pandas 3 the archived metric table stayed empty, so the lockfile constrains pandas to 2.x for the reference-code check. The ECG experiment writes its own CSV and JSON directly.
 
-The documented two-round and 100-round configs both completed on the generated WFDB fixtures. The full config ran all six methods and scored 2,671 SVDB-layout beats and 2,572 INCART-layout beats. The archive's `smoke-evidence/` directory contains the logs and comparison tables. The fixtures reuse generated waveform patterns to exercise file handling, training, checkpoint restoration and scoring.
+The v0.3.1 archive was checked with the documented dataset preflight and two-round config on generated WFDB fixtures. The earlier v0.3 100-round run tested all six methods and scored 2,671 SVDB-layout beats and 2,572 INCART-layout beats. The archive's `smoke-evidence/` directory contains the v0.3.1 logs and comparison tables. The fixtures reuse generated waveform patterns to exercise file handling, training, checkpoint restoration and scoring.
 
 ## Synthetic ECG run
 

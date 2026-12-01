@@ -1,6 +1,6 @@
 [project]
 name = "feduab-ecg"
-version = "0.3.0"
+version = "0.3.1"
 description = "Matched classical and FedUAB baselines for offline ECG beat classification"
 readme = "README.md"
 requires-python = ">=3.12,<3.13"

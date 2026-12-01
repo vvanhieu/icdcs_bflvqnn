@@ -21,6 +21,7 @@ DATASET_DIRECTORIES = {
     "svdb": "mit-bih-supraventricular-arrhythmia-database-1.0.0",
     "incartdb": "incartdb-1.0.0",
 }
+OFFICIAL_DATASETS = tuple(DATASET_DIRECTORIES)
 EXTERNAL_DATASETS = ("svdb", "incartdb")
 RELEASE_RECORD_COUNTS = {"mitdb": 48, "svdb": 78, "incartdb": 75}
 MITDB_RECORDS = frozenset("""
@@ -94,10 +95,12 @@ def read_group_map(path: Path, names: list[str]) -> dict[str, str]:
 
 
 def record_names(root: Path, dataset: str) -> list[str]:
+    if not root.is_dir():
+        raise ValueError(f"{dataset} recording folder is missing or inaccessible at {root}.")
     records_file = root / "RECORDS"
     if records_file.is_file():
         names = [line.strip() for line in records_file.read_text(encoding="utf-8-sig").splitlines() if line.strip()]
-    elif dataset in RELEASE_RECORD_COUNTS and root.is_dir():
+    elif dataset in RELEASE_RECORD_COUNTS:
         names = [path.stem for path in root.glob("*.hea") if not path.name.startswith(".")]
         if not names:
             raise ValueError(f"Missing {records_file} and WFDB headers in {root}.")
@@ -119,6 +122,58 @@ def record_names(root: Path, dataset: str) -> list[str]:
             if not path.is_file():
                 raise ValueError(f"Missing WFDB file {path}.")
     return sorted(names)
+
+
+def resolve_dataset_folder(data_root: Path, dataset: str, explicit: Path | None = None) -> Path:
+    if explicit is not None:
+        path = explicit.expanduser().resolve()
+        record_names(path, dataset)
+        return path
+
+    root = data_root.expanduser().resolve()
+    if not root.is_dir():
+        raise ValueError(f"Data root is missing or inaccessible at {root}. Set --data-root to the existing data folder.")
+    aliases = {DATASET_DIRECTORIES[dataset], dataset, f"{dataset}-1.0.0"}
+    candidates = set()
+    for folder, children, files in root.walk():
+        relative = folder.relative_to(root)
+        is_named_folder = folder.name.casefold() in aliases
+        # Inspect up to four levels for archive wrappers such as physionet.org/files/svdb/1.0.0.
+        if len(relative.parts) < 4:
+            children[:] = [name for name in children if not name.startswith(".") and name != "__MACOSX"]
+            for name in files:
+                if name.casefold() in aliases and (folder / name).is_dir():
+                    candidates.add((folder / name).resolve())
+        else:
+            children.clear()
+        under_alias = any(part.casefold() in aliases for part in (root.name, *relative.parts))
+        has_record_files = "RECORDS" in files or any(name.endswith(".hea") for name in files)
+        if is_named_folder or (under_alias and has_record_files):
+            candidates.add(folder.resolve())
+
+    usable, failures = [], []
+    for candidate in sorted(candidates):
+        try:
+            record_names(candidate, dataset)
+        except (OSError, ValueError) as error:
+            failures.append(f"{candidate} ({error})")
+        else:
+            usable.append(candidate)
+    if len(usable) == 1:
+        return usable[0]
+    if usable:
+        choices = ", ".join(str(path) for path in usable)
+        raise ValueError(f"Found multiple complete {dataset} folders under {root}. Use --{dataset}-dir to choose one. Found {choices}.")
+    if failures:
+        tried = "\n  ".join(failures)
+        raise ValueError(f"No complete {dataset} folder under {root}. Checked\n  {tried}")
+    found = ", ".join(sorted(path.name for path in root.iterdir() if path.is_dir() and not path.name.startswith(".")))
+    expected = ", ".join(sorted(aliases))
+    raise ValueError(
+        f"Could not find {dataset} under {root}. Folder names checked include {expected}. "
+        f"Top-level folders found are {found or '(none)'}. "
+        f"Extract the WFDB files there or supply their folder with --{dataset}-dir."
+    )
 
 
 def select_channel(dataset: str, record: str, leads: list[str]) -> int | None:
