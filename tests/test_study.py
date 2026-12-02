@@ -5,10 +5,13 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
+import numpy as np
+
 from feduab_ecg.config import Config
 from feduab_ecg.data import DATASET_DIRECTORIES, INCART_RECORDS, MITDB_RECORDS, sha256_file
 from feduab_ecg.experiment import run, write_json
 from feduab_ecg.external import validate_saved_run
+from feduab_ecg.operating_point import compare, threshold_for_target
 from feduab_ecg.study import main, METRICS
 from test_external import read_csv, read_json, write_recordings
 
@@ -82,3 +85,37 @@ class StudyTests(unittest.TestCase):
                 "feduab_ecg.study.validate_saved_run", side_effect=AssertionError("Rescored"),
             ):
                 main()
+
+            matched = compare(output)
+            thresholds = {row["seed"]: row for row in read_csv(matched / "thresholds.csv")}
+            self.assertEqual(set(thresholds), {"42", "43"})
+            for seed, row in thresholds.items():
+                original_metrics = read_json(before[seed] / "feduab/metrics.json")["validation"]
+                target = float(row["target_validation_sensitivity"])
+                self.assertEqual(target, original_metrics["sensitivity"])
+                self.assertGreaterEqual(float(row["baseline_validation_sensitivity"]), target)
+                self.assertGreaterEqual(float(row["ablation_validation_sensitivity"]), target)
+
+            decisions = read_csv(matched / "per_seed.csv")
+            self.assertEqual(len(decisions), 6)
+            for result in (row for row in decisions if row["dataset"] == "svdb"):
+                seed = result["seed"]
+                for variant, study_rows in (("baseline", baseline), ("ablation", ablation)):
+                    study_row = next(row for row in study_rows if (
+                        row["seed"], row["dataset"], row["method"],
+                    ) == (seed, "svdb", "feduab"))
+                    predictions = read_csv(Path(study_row["external_run"]) / "svdb/feduab/predictions.csv")
+                    cutoff = float(thresholds[seed][f"{variant}_cutoff"])
+                    self.assertEqual(int(result[f"{variant}_fp"]), sum(
+                        row["label"] == "0" and float(row["positive_probability"]) >= cutoff for row in predictions
+                    ))
+            summary = read_csv(matched / "summary.csv")
+            self.assertEqual(len(summary), 15)
+            self.assertEqual({row["n_seeds"] for row in summary if row["metric"] == "sensitivity"}, {"2"})
+
+    def test_validation_cutoff_counts_all_scores_tied_at_target(self):
+        scores = np.array([0.90, 0.70, 0.70, 0.25])
+        cutoff = threshold_for_target(scores, 2)
+        self.assertEqual(cutoff, 0.70)
+        self.assertEqual(int((scores >= cutoff).sum()), 3)
+        self.assertLess(int((scores > cutoff).sum()), 2)

@@ -77,6 +77,17 @@ The ablation drops only the signed amplitude at the annotated R position, `r_sam
 
 Reports appear under `results/r-sample-study/` by default. Each phase has `per_seed.csv` with the run locations and metrics, `summary.csv` with the mean and sample standard deviation, and `paired_differences.csv` with paired means and sample standard deviations by dataset. The baseline pairs FedUAB with FedAvg and random forest. The ablation reports the 13-feature score minus the 14-feature baseline score for each method and seed. Higher AP and lower NLL and Brier are favorable. Precision, sensitivity, and specificity use the same fixed 0.5 threshold. `n_seeds` counts available values and precision can be undefined when the model flags zero positives. The standard deviations measure seed variability on the fixed split.
 
+### Decision thresholds at matched validation sensitivity
+
+After both phases finish, use the saved checkpoints, MIT-BIH recordings and prediction files to compare the two FedUAB variants at the same MIT-BIH validation sensitivity target.
+
+```sh
+uv run --locked --python 3.12 python -m feduab_ecg.operating_point \
+  --study-dir "/path/to/results/r-sample-study"
+```
+
+For each seed, the baseline's validation sensitivity at 0.5 sets the target. The command selects the highest cutoff for each variant that reaches at least that sensitivity on MIT-BIH validation. Tied scores can produce a sensitivity above the target. It applies each cutoff directly to saved predictions for MIT-BIH held-out, SVDB and INCART. `matched-sensitivity/thresholds.csv` shows the selected cutoffs and achieved validation sensitivities. `per_seed.csv` and `summary.csv` in the same directory show precision, sensitivity, specificity, and true and false positive counts. Paired changes use ablation minus baseline.
+
 ## Comparison protocol
 
 - ECG features use a fixed annotated beat window with 250 ms before and 400 ms after the reference annotation by default. The pipeline converts the selected lead to mV, resamples to 256 Hz with anti-aliasing and applies a 0.5–40 Hz zero-phase Butterworth bandpass. The order-four prototype gives an order-eight bandpass before forward–backward application. It drops incomplete windows and extracts morphology, QRS and RR features.
