@@ -13,6 +13,7 @@ from feduab_ecg.experiment import run, write_json
 from feduab_ecg.external import validate_saved_run
 from feduab_ecg.operating_point import compare, threshold_for_target
 from feduab_ecg.study import main, METRICS
+from feduab_ecg.svdb_errors import audit as audit_svdb_errors
 from test_external import read_csv, read_json, write_recordings
 
 
@@ -112,6 +113,18 @@ class StudyTests(unittest.TestCase):
             summary = read_csv(matched / "summary.csv")
             self.assertEqual(len(summary), 15)
             self.assertEqual({row["n_seeds"] for row in summary if row["metric"] == "sensitivity"}, {"2"})
+
+            error_report = audit_svdb_errors(output)
+            groups = {row["annotation_group"]: row for row in read_csv(error_report / "by_beat_group.csv")}
+            records = read_csv(error_report / "by_record.csv")
+            self.assertEqual(set(groups), {"N", "S", "V", "F"})
+            self.assertEqual(len(records), 78)
+            self.assertEqual(groups["F"]["baseline_rate"], "")
+            svdb = {row["metric"]: float(row["paired_mean_change"]) for row in summary if row["dataset"] == "svdb"}
+            self.assertAlmostEqual(float(groups["N"]["mean_error_change"]), svdb["fp"])
+            self.assertAlmostEqual(float(groups["V"]["mean_error_change"]), -svdb["tp"])
+            self.assertAlmostEqual(sum(float(row["mean_fp_change"]) for row in records), svdb["fp"])
+            self.assertAlmostEqual(sum(float(row["mean_fn_change"]) for row in records), -svdb["tp"])
 
     def test_validation_cutoff_counts_all_scores_tied_at_target(self):
         scores = np.array([0.90, 0.70, 0.70, 0.25])

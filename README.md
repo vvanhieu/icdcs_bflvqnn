@@ -88,6 +88,17 @@ uv run --locked --python 3.12 python -m feduab_ecg.operating_point \
 
 For each seed, the baseline's validation sensitivity at 0.5 sets the target. The command selects the highest cutoff for each variant that reaches at least that sensitivity on MIT-BIH validation. Tied scores can produce a sensitivity above the target. It applies each cutoff directly to saved predictions for MIT-BIH held-out, SVDB and INCART. `matched-sensitivity/thresholds.csv` shows the selected cutoffs and achieved validation sensitivities. `per_seed.csv` and `summary.csv` in the same directory show precision, sensitivity, specificity, and true and false positive counts. Paired changes use ablation minus baseline.
 
+### SVDB errors by beat group and recording
+
+Use the saved matched-sensitivity cutoffs to locate changes in SVDB misses and false positives.
+
+```sh
+uv run --locked --python 3.12 python -m feduab_ecg.svdb_errors \
+  --study-dir "/path/to/results/r-sample-study"
+```
+
+Reports go to `matched-sensitivity/svdb-errors/`. `by_beat_group.csv` shows the false-positive rate for N and sensitivity for S, V and F, with the beat count in each group. `mean_error_change` counts additional false positives for N and additional missed beats for S, V and F, averaged over the seeds. `by_record.csv` shows mean changes in missed beats and false positives and orders recordings by the increase in misses. `per_seed.csv` provides the flagged counts for each seed, record and beat group.
+
 ## Comparison protocol
 
 - ECG features use a fixed annotated beat window with 250 ms before and 400 ms after the reference annotation by default. The pipeline converts the selected lead to mV, resamples to 256 Hz with anti-aliasing and applies a 0.5–40 Hz zero-phase Butterworth bandpass. The order-four prototype gives an order-eight bandpass before forward–backward application. It drops incomplete windows and extracts morphology, QRS and RR features.
