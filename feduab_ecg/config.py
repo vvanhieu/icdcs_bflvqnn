@@ -26,6 +26,7 @@ class Config:
     filter_high_hz: float = 40.0
     pre_seconds: float = 0.25
     post_seconds: float = 0.40
+    drop_r_sample: bool = False
     clients: int = 4
     clients_per_round: int = 3
     hidden_sizes: tuple[int, ...] = (32, 16)
@@ -76,6 +77,8 @@ class Config:
             raise ValueError("List each experiment method only once.")
         if self.device not in ("cpu", "cuda"):
             raise ValueError("device must be cpu or cuda.")
+        if type(self.drop_r_sample) is not bool:
+            raise ValueError("drop_r_sample must be true or false.")
         for name in ("seed", "split_seed"):
             self.require_int(name, 0, 2**32 - 1)
         for name in (

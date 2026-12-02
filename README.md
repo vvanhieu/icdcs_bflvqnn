@@ -4,7 +4,7 @@ Run centralized logistic regression, random forest and an MLP alongside FedAvg, 
 
 ## Downloads
 
-- [FedUAB ECG v0.3.1 full source and smoke-test results](https://github.com/vvanhieu/icdcs_bflvqnn/raw/refs/heads/main/downloads/FedUAB-main-ECG-v0.3.1.zip)
+- [FedUAB ECG v0.4 full source and smoke-test results](https://github.com/vvanhieu/icdcs_bflvqnn/raw/refs/heads/main/downloads/FedUAB-main-ECG-v0.4.zip)
 - [Original FedUAB source archive](https://github.com/vvanhieu/icdcs_bflvqnn/raw/refs/heads/main/reference/FedUAB-main.zip)
 
 ## Setup and CPU smoke test
@@ -61,6 +61,21 @@ The external `comparison.csv` includes MIT-BIH held-out results alongside SVDB a
 The loader uses the release's `RECORDS` list when present and checks the complete record count and required files. The manifest shows the actual selected channel, source sampling rate, beat counts, exclusion reasons and file fingerprints. MIT-BIH records 201 and 202 share a group. The external scores are beat-level, with record coverage reported and patient or source-Holter links unresolved. SVDB's generic channel label and MIT-BIH's V5 fallback represent lead differences. [MIT-BIH directory introduction](https://physionet.org/physiobank/database/html/mitdbdir/intro.htm)
 
 For another compatible local dataset or a subset, set `"dataset": "wfdb"`, `"data_dir"` and `"groups_csv"`. Supply flat, single-segment WFDB records with `.atr` annotations and a `RECORDS` file. The CSV must contain `record_id,group_id` and map every listed record exactly once. Use a verified patient or recording group and reuse its ID across all matching records. This profile treats grouping as user-supplied provenance. The loader requires lead II or MLII and a supported physical unit.
+
+## Five-seed baseline and signed R-sample ablation
+
+Start from the completed seed-42 MIT-BIH baseline with both external cohorts evaluated. Earlier v0.3 and v0.3.1 runs are supported. Use the original run's absolute path when the results are in another project folder.
+
+```sh
+uv run --locked --python 3.12 python -m feduab_ecg.study \
+  --reference-run "/path/to/results/mitdb/<completed-seed-42-run>"
+```
+
+The study reads the recorded WFDB paths and checks their file hashes. It searches the reference project's `results` tree for completed, compatible baseline runs and fills in missing seeds 42–46. It uses one run per seed, starting with the supplied seed-42 reference. Run the same command again to continue from saved runs. Add `--baseline-only` to finish and review the baseline first. Add `--reference-external` to choose a particular completed two-cohort evaluation if there are several. The default uses the earliest complete match.
+
+The ablation drops only the signed amplitude at the annotated R position, `r_sample_mv`, from all three cohorts. It refits the 13-feature imputation and scaling on MIT-BIH training data, then trains the same methods with the same seed, splits, and client schedule as the matching baseline. The SVDB ablation is exploratory because its feature audit motivated the change. To apply this feature selection in an ordinary config file, set `"drop_r_sample": true`.
+
+Reports appear under `results/r-sample-study/` by default. Each phase has `per_seed.csv` with the run locations and metrics, `summary.csv` with the mean and sample standard deviation, and `paired_differences.csv` with paired means and sample standard deviations by dataset. The baseline pairs FedUAB with FedAvg and random forest. The ablation reports the 13-feature score minus the 14-feature baseline score for each method and seed. Higher AP and lower NLL and Brier are favorable. Precision, sensitivity, and specificity use the same fixed 0.5 threshold. `n_seeds` counts available values and precision can be undefined when the model flags zero positives. The standard deviations measure seed variability on the fixed split.
 
 ## Comparison protocol
 

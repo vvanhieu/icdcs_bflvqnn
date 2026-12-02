@@ -9,10 +9,23 @@ from scipy.signal import resample_poly
 import wfdb
 
 from feduab_ecg.config import Config
-from feduab_ecg.data import beat_positions, load_records, prepare, resolve_dataset_folder, synthetic_records
+from feduab_ecg.data import FEATURE_NAMES, beat_positions, load_records, prepare, resolve_dataset_folder, synthetic_records
 
 
 class DataTests(unittest.TestCase):
+    def test_r_sample_ablation_keeps_the_other_features_and_groups(self):
+        baseline = prepare(Config())
+        ablation = prepare(Config(drop_r_sample=True))
+        self.assertEqual(ablation.rows, baseline.rows)
+        for name, indices in baseline.splits.items():
+            np.testing.assert_array_equal(indices, ablation.splits[name])
+        for reference, reduced in zip(baseline.clients, ablation.clients, strict=True):
+            np.testing.assert_array_equal(reference, reduced)
+        self.assertNotIn("r_sample_mv", ablation.transform["feature_names"])
+        np.testing.assert_allclose(
+            ablation.features, np.delete(baseline.features, FEATURE_NAMES.index("r_sample_mv"), axis=1), atol=1e-7,
+        )
+
     def test_synthetic_splits_and_clients(self):
         observations = prepare(Config())
         group_sets = {

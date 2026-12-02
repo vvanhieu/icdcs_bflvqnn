@@ -44,6 +44,7 @@ FEATURE_NAMES = (
     "qrs_peak_to_peak_mv", "qrs_rms_mv", "qrs_abs_slope_mv_per_s",
     "previous_rr_s", "next_rr_s", "recent_rr_median_s", "rr_to_recent_median",
 )
+WITHOUT_R_SAMPLE = tuple(name for name in FEATURE_NAMES if name != "r_sample_mv")
 
 
 @dataclass(frozen=True)
@@ -418,25 +419,42 @@ def assemble_beats(
     return BeatTable(np.stack(features), labels, rows, manifest)
 
 
-def fit_feature_transform(training_features: np.ndarray) -> dict:
+def feature_names(config: Config) -> tuple[str, ...]:
+    return WITHOUT_R_SAMPLE if config.drop_r_sample else FEATURE_NAMES
+
+
+def select_feature_columns(features: np.ndarray, names: tuple[str, ...]) -> np.ndarray:
+    if features.ndim != 2 or features.shape[1] != len(FEATURE_NAMES):
+        raise ValueError("Expected the full extracted ECG feature matrix.")
+    if names == FEATURE_NAMES:
+        return features
+    if names == WITHOUT_R_SAMPLE:
+        return np.delete(features, FEATURE_NAMES.index("r_sample_mv"), axis=1)
+    raise ValueError("Unknown ECG feature schema.")
+
+
+def fit_feature_transform(training_features: np.ndarray, names: tuple[str, ...] = FEATURE_NAMES) -> dict:
+    training_features = select_feature_columns(training_features, names)
     imputer = SimpleImputer(strategy="median", keep_empty_features=True).fit(training_features)
     scaler = StandardScaler().fit(imputer.transform(training_features))
     return {
-        "feature_names": FEATURE_NAMES, "fitted_on_split": "train", "fitted_observations": len(training_features),
+        "feature_names": names, "fitted_on_split": "train", "fitted_observations": len(training_features),
         "imputation_median": imputer.statistics_.tolist(),
         "scaling_mean": scaler.mean_.tolist(), "scaling_std": scaler.scale_.tolist(),
     }
 
 
 def apply_feature_transform(features: np.ndarray, transform: dict) -> np.ndarray:
-    if tuple(transform.get("feature_names", ())) != FEATURE_NAMES or transform.get("fitted_on_split") != "train":
+    if transform.get("fitted_on_split") != "train":
         raise ValueError("The saved training transform does not match the current ECG feature schema.")
+    names = tuple(transform.get("feature_names", ()))
+    features = select_feature_columns(features, names)
     try:
         median, mean, scale = (np.asarray(transform[key], dtype=np.float64)
                                for key in ("imputation_median", "scaling_mean", "scaling_std"))
     except (KeyError, TypeError, ValueError) as error:
         raise ValueError("The saved training transform is missing valid imputation or scaling statistics.") from error
-    if any(values.shape != (len(FEATURE_NAMES),) or not np.isfinite(values).all() for values in (median, mean, scale)):
+    if any(values.shape != (len(names),) or not np.isfinite(values).all() for values in (median, mean, scale)):
         raise ValueError("Invalid feature statistics in the saved training transform.")
     if np.any(scale <= 0):
         raise ValueError("The saved training transform must have positive scaling factors.")
@@ -464,7 +482,7 @@ def prepare(config: Config) -> Observations:
     }
     training = splits["train"]
     clients = allocate_clients(beat_table.rows, training, config.clients, config.split_seed)
-    transform = fit_feature_transform(beat_table.features[training])
+    transform = fit_feature_transform(beat_table.features[training], feature_names(config))
     return Observations(apply_feature_transform(beat_table.features, transform), beat_table.labels, beat_table.rows,
                         beat_table.manifest, splits, clients, transform)
 
@@ -472,6 +490,8 @@ def prepare(config: Config) -> Observations:
 def prepare_external(config: Config, dataset: str, root: Path, transform: dict) -> BeatTable:
     if dataset not in EXTERNAL_DATASETS:
         raise ValueError(f"Unknown external ECG dataset {dataset}.")
+    if tuple(transform.get("feature_names", ())) != feature_names(config):
+        raise ValueError("The saved training transform does not match the configured feature selection.")
     cohort_config = replace(config, dataset=dataset, data_dir=str(root), groups_csv=None)
     records, manifest = load_records(cohort_config)
     counts = {record.id: eligible_counts(record, cohort_config) for record in records}
