@@ -13,6 +13,7 @@ from feduab_ecg.experiment import run, write_json
 from feduab_ecg.external import validate_saved_run
 from feduab_ecg.operating_point import compare, threshold_for_target
 from feduab_ecg.study import main, METRICS
+from feduab_ecg.svdb_bootstrap import bootstrap, summarize as summarize_bootstrap
 from feduab_ecg.svdb_errors import audit as audit_svdb_errors
 from test_external import read_csv, read_json, write_recordings
 
@@ -126,9 +127,31 @@ class StudyTests(unittest.TestCase):
             self.assertAlmostEqual(sum(float(row["mean_fp_change"]) for row in records), svdb["fp"])
             self.assertAlmostEqual(sum(float(row["mean_fn_change"]) for row in records), -svdb["tp"])
 
+            intervals = {row["annotation_group"]: row for row in read_csv(bootstrap(output))}
+            self.assertEqual(intervals["all_abnormal"]["n_training_seeds"], "2")
+            self.assertEqual(intervals["all_abnormal"]["n_records"], "78")
+            self.assertAlmostEqual(float(intervals["all_abnormal"]["change_pp"]), 100 * svdb["sensitivity"])
+            self.assertAlmostEqual(float(intervals["N"]["change_pp"]), -100 * svdb["specificity"])
+            self.assertEqual(intervals["F"]["lower_95_pp"], "")
+
     def test_validation_cutoff_counts_all_scores_tied_at_target(self):
         scores = np.array([0.90, 0.70, 0.70, 0.25])
         cutoff = threshold_for_target(scores, 2)
         self.assertEqual(cutoff, 0.70)
         self.assertEqual(int((scores >= cutoff).sum()), 3)
         self.assertLess(int((scores > cutoff).sum()), 2)
+
+    def test_bootstrap_resamples_paired_record_counts(self):
+        # S counts represent two training seeds on two records with unequal support.
+        pooled = np.zeros((2, 4, 3), dtype=np.int64)
+        pooled[:, 1] = [(20, 12, 8), (80, 76, 52)]
+        pooled[0, 3] = [2, 2, 0]
+        summary = {row["annotation_group"]: row for row in summarize_bootstrap(pooled, 2)}
+        supraventricular = summary["S"]
+        self.assertEqual(supraventricular["beats"], 50)
+        self.assertEqual(supraventricular["change_pp"], -28.0)
+        self.assertEqual(supraventricular["lower_95_pp"], -30.0)
+        self.assertEqual(supraventricular["upper_95_pp"], -20.0)
+        self.assertAlmostEqual(summary["all_abnormal"]["change_pp"], 100 * -30 / 102)
+        self.assertEqual(summary["F"]["records_with_group"], 1)
+        self.assertIsNone(summary["F"]["lower_95_pp"])

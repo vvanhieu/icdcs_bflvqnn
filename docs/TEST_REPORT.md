@@ -11,7 +11,7 @@ uv run --locked python -m compileall -q feduab_ecg tests
 
 ## Automated checks
 
-All 15 tests passed. They cover:
+All 16 tests passed. They cover:
 
 - Group-disjoint splits, exactly-once assignment to clients and train-only scaling.
 - Actual WFDB file reads on generated 360 Hz records, including shared group IDs, expected resampled positions, boundary and label exclusions, file hashing, and missing input errors.
@@ -20,6 +20,7 @@ All 15 tests passed. They cover:
 - The 13-feature ablation preserves observation IDs, splits and client membership and drops the signed R-sample column before fitting the training transform. The study accepts an earlier saved configuration, completes a missing seed, verifies matched client schedules, writes the paired reports and reuses completed runs on restart.
 - The matched-sensitivity comparison recovers the original validation decisions from saved checkpoints, selects cutoffs on MIT-BIH validation and checks the resulting SVDB false positives against saved predictions. It also checks how tied validation scores affect the selected cutoff.
 - The SVDB error report reconciles group and recording totals with the matched-sensitivity comparison and leaves sensitivity blank when a beat group is absent.
+- The paired recording bootstrap reproduces the overall SVDB error report rates, checks interval bounds on two recordings with unequal beat counts, and handles groups with zero or one contributing recording.
 - Analytic Gaussian conflation, agreement with the archived FedUAB server on unequal sample counts, and stability at extreme dispersion values.
 - Gradient flow through posterior means and dispersions, probability averaging, variance decomposition and single-class metric handling.
 - Two end-to-end CPU experiments with identical splits, client schedules, test probabilities and metrics for a fixed seed. The tests also verify validation-only checkpoint selection, posterior parameter updates and payload calculations.

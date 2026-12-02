@@ -99,6 +99,17 @@ uv run --locked --python 3.12 python -m feduab_ecg.svdb_errors \
 
 Reports go to `matched-sensitivity/svdb-errors/`. `by_beat_group.csv` shows the false-positive rate for N and sensitivity for S, V and F, with the beat count in each group. `mean_error_change` counts additional false positives for N and additional missed beats for S, V and F, averaged over the seeds. `by_record.csv` shows mean changes in missed beats and false positives and orders recordings by the increase in misses. `per_seed.csv` provides the flagged counts for each seed, record and beat group.
 
+### SVDB recording bootstrap
+
+After the error breakdown, estimate recording-level variability from its saved counts.
+
+```sh
+uv run --locked --python 3.12 python -m feduab_ecg.svdb_bootstrap \
+  --study-dir "/path/to/results/r-sample-study"
+```
+
+Each of 10,000 draws resamples whole SVDB recordings with replacement. A draw uses the same recordings for all beat groups, both variants, and all saved training seeds. Rates weight beats equally within each draw. `record_bootstrap.csv` in the error report directory gives the ablation-minus-baseline change in percentage points, with the 2.5th and 97.5th percentiles. Interval bounds use draws containing the relevant beats and require that at least two recordings contain the group. These exploratory intervals describe recording-level variation conditional on the trained models and their MIT-BIH cutoffs.
+
 ## Comparison protocol
 
 - ECG features use a fixed annotated beat window with 250 ms before and 400 ms after the reference annotation by default. The pipeline converts the selected lead to mV, resamples to 256 Hz with anti-aliasing and applies a 0.5–40 Hz zero-phase Butterworth bandpass. The order-four prototype gives an order-eight bandpass before forward–backward application. It drops incomplete windows and extracts morphology, QRS and RR features.
