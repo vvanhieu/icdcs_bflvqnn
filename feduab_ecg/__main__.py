@@ -28,7 +28,8 @@ def main() -> None:
     external = tuple(args.external or (EXTERNAL_DATASETS if args.validate_run or args.check_data else ()))
     if len(external) != len(set(external)):
         parser.error("Choose each external dataset once.")
-    allowed_overrides = set(external) if args.validate_run else {"mitdb", *external}
+    allowed_overrides = (set(external) if args.validate_run else
+                         {"mitdb", *external} if args.check_data else set(OFFICIAL_DATASETS))
     if unused := overrides.keys() - allowed_overrides:
         parser.error(f"Folder overrides must name selected datasets. Unused {', '.join(sorted(unused))}.")
     try:
@@ -52,18 +53,26 @@ def main() -> None:
             return
 
         config = Config.load(args.config)
-        if (args.data_root or external or overrides) and config.dataset != "mitdb":
-            raise ValueError("Dataset folder options and --external with --config require dataset=mitdb.")
+        if external and config.dataset != "mitdb":
+            raise ValueError("Whole-cohort external scoring with --config requires dataset=mitdb.")
+        selected = {config.dataset, *external}
+        if overrides.keys() - selected:
+            raise ValueError("Dataset folder overrides must name selected cohorts.")
+        if args.data_root and config.dataset not in (*OFFICIAL_DATASETS, "combined"):
+            raise ValueError("--data-root requires a PhysioNet single-cohort or combined configuration.")
         paths = {}
-        if config.dataset == "mitdb":
+        if config.dataset in OFFICIAL_DATASETS:
+            dataset = config.dataset
             configured = Path(config.data_dir).expanduser()
             data_root = args.data_root or configured.parent
-            explicit_mitdb = overrides.get("mitdb")
-            if explicit_mitdb is None and args.data_root is None and configured.name != DATASET_DIRECTORIES["mitdb"]:
-                explicit_mitdb = configured
-            primary = resolve_dataset_folder(data_root, "mitdb", explicit_mitdb)
+            exact = overrides.get(dataset)
+            if exact is None and args.data_root is None and configured.name != DATASET_DIRECTORIES[dataset]:
+                exact = configured
+            primary = resolve_dataset_folder(data_root, dataset, exact)
             config = replace(config, data_dir=str(primary))
             paths = cohort_paths(data_root, external, overrides) if external else {}
+        elif config.dataset == "combined" and args.data_root:
+            config = replace(config, data_dir=str(args.data_root.resolve()))
         run_dir = run(config, args.output_dir.resolve())
         print(f"Comparison saved to {run_dir / 'comparison.csv'}", flush=True)
         if paths:

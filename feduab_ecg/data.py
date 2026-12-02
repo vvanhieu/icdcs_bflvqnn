@@ -56,6 +56,7 @@ class Record:
     samples: np.ndarray
     symbols: tuple[str, ...]
     lead: str | None = None
+    cohort: str | None = None
 
 
 @dataclass(frozen=True)
@@ -208,10 +209,13 @@ def load_records(config: Config) -> tuple[list[Record], dict]:
     if config.dataset == "mitdb":
         groups = {name: f"mitdb:{'201-202' if name in ('201', '202') else name}" for name in names}
         group_source = MITDB_NOTES
-    elif config.dataset == "wfdb":
+    elif config.dataset == "wfdb" or config.groups_csv is not None:
         group_file = Path(config.groups_csv).resolve()
         groups = read_group_map(group_file, names)
         group_source = {"file": str(group_file), "sha256": sha256_file(group_file)}
+    elif config.record_groups:
+        groups = {name: f"{config.dataset}:{name}" for name in names}
+        group_source = "Exploratory record grouping. Patient and source-Holter links are unresolved."
     else:
         groups = {}
         group_source = "Patient or Holter links were not resolved. Evaluated as one external cohort by record."
@@ -271,6 +275,34 @@ def load_records(config: Config) -> tuple[list[Record], dict]:
     return records, manifest
 
 
+def load_training_records(config: Config) -> tuple[list[Record], dict]:
+    if config.dataset != "combined":
+        return load_records(config)
+    sources = {}
+    for cohort in config.cohorts:
+        root = resolve_dataset_folder(Path(config.data_dir), cohort)
+        sources[cohort] = load_records(replace(config, dataset=cohort, data_dir=str(root), groups_csv=None))
+    external_ids = [f"{cohort}:{name}" for cohort, (_, manifest) in sources.items() if cohort != "mitdb"
+                    for name in manifest["inventory"]]
+    links = read_group_map(Path(config.groups_csv), external_ids) if config.groups_csv else {}
+    records, inventory = [], {}
+    for cohort, (items, manifest) in sources.items():
+        for name, entry in manifest["inventory"].items():
+            record_id = f"{cohort}:{name}"
+            group = entry["group"] if cohort == "mitdb" else f"{cohort}:{links.get(record_id, name)}"
+            inventory[record_id] = {**entry, "group": group, "cohort": cohort}
+        for record in items:
+            record_id = f"{cohort}:{record.id}"
+            records.append(replace(record, id=record_id, group=inventory[record_id]["group"], cohort=cohort))
+    return records, {
+        "name": "combined", "cohorts": {key: manifest["path"] for key, (_, manifest) in sources.items()},
+        "group_source": ({"file": str(Path(config.groups_csv).resolve()), "sha256": sha256_file(Path(config.groups_csv)),
+                          "record_group_fallback": config.record_groups}
+                         if config.groups_csv else "Exploratory record grouping for SVDB and INCART."),
+        "listed_records": len(inventory), "inventory": inventory,
+    }
+
+
 def resampling_ratio(record: Record, config: Config) -> Fraction:
     return (Fraction(config.sample_rate) / Fraction(str(record.frequency))).limit_denominator(100_000)
 
@@ -317,12 +349,16 @@ def rms(values: np.ndarray) -> float:
     return float(np.sqrt(np.mean(np.square(values))))
 
 
-def extract_features(record: Record, config: Config) -> tuple[list[np.ndarray], list[dict], Counter]:
+def filtered_signal(record: Record, config: Config) -> np.ndarray:
     ratio = resampling_ratio(record, config)
     signal = resample_poly(record.signal, ratio.numerator, ratio.denominator)
     sos = butter(4, (config.filter_low_hz, config.filter_high_hz), btype="bandpass",
                  fs=config.sample_rate, output="sos")
-    signal = sosfiltfilt(sos, signal)
+    return sosfiltfilt(sos, signal)
+
+
+def extract_features(record: Record, config: Config) -> tuple[list[np.ndarray], list[dict], Counter]:
+    signal = filtered_signal(record, config)
     positions, inside = beat_positions(record, config)
     before = round(config.pre_seconds * config.sample_rate)
     after = round(config.post_seconds * config.sample_rate)
@@ -365,10 +401,13 @@ def extract_features(record: Record, config: Config) -> tuple[list[np.ndarray], 
             "annotation": symbol, "annotation_group": group, "original_sample": sample,
             "resampled_sample": int(center), "label": int(group != "N"),
         })
+        if record.cohort is not None:
+            rows[-1]["source_dataset"] = record.cohort
     return features, rows, excluded
 
 
-def allocate_clients(rows: list[dict], training: np.ndarray, max_clients: int, seed: int) -> tuple[np.ndarray, ...]:
+def allocate_clients(rows: list[dict], training: np.ndarray, max_clients: int, seed: int,
+                     partition: str = "balanced") -> tuple[np.ndarray, ...]:
     by_group = {}
     for index in training:
         by_group.setdefault(rows[index]["group_id"], []).append(index)
@@ -376,9 +415,17 @@ def allocate_clients(rows: list[dict], training: np.ndarray, max_clients: int, s
     members = [[] for _ in range(count)]
     rng = np.random.default_rng(seed)
     ordered_groups = sorted(rng.permutation(sorted(by_group)), key=lambda group: -len(by_group[group]))
-    for group in ordered_groups:
-        smallest = min(members, key=len)
-        smallest.extend(by_group[group])
+    if partition == "quantity_imbalanced":
+        weights = np.geomspace(1, 10, count)
+        for index, group in enumerate(ordered_groups):
+            target = count - 1 - index if index < count else min(
+                range(count), key=lambda client: len(members[client]) / weights[client],
+            )
+            members[target].extend(by_group[group])
+    else:
+        for group in ordered_groups:
+            smallest = min(members, key=len)
+            smallest.extend(by_group[group])
     combined = np.concatenate(members)
     if not np.array_equal(np.sort(combined), np.sort(training)):
         raise RuntimeError("Client allocation must cover each training observation exactly once.")
@@ -464,15 +511,21 @@ def apply_feature_transform(features: np.ndarray, transform: dict) -> np.ndarray
     return scaled
 
 
-def prepare(config: Config) -> Observations:
-    records, manifest = load_records(config)
+def prepare(config: Config, transform: dict | None = None) -> Observations:
+    records, manifest = load_training_records(config)
     counts = {record.id: eligible_counts(record, config) for record in records}
     group_counts = {}
     for record in records:
         if sum(counts[record.id]):
             group_counts.setdefault(record.group, np.zeros(2, dtype=np.int64))
             group_counts[record.group] += counts[record.id]
-    membership = split_groups(group_counts, config)
+    if config.dataset == "combined":
+        membership = {}
+        for cohort in config.cohorts:
+            membership.update(split_groups({group: counts for group, counts in group_counts.items()
+                                            if group.startswith(f"{cohort}:")}, config))
+    else:
+        membership = split_groups(group_counts, config)
     beat_table = assemble_beats(records, manifest, config, counts, {
         record.id: membership[record.group] for record in records if sum(counts[record.id])
     })
@@ -481,22 +534,47 @@ def prepare(config: Config) -> Observations:
         for name in ("train", "validation", "test")
     }
     training = splits["train"]
-    clients = allocate_clients(beat_table.rows, training, config.clients, config.split_seed)
-    transform = fit_feature_transform(beat_table.features[training], feature_names(config))
-    return Observations(apply_feature_transform(beat_table.features, transform), beat_table.labels, beat_table.rows,
+    if config.client_partition == "cohort":
+        clients = tuple(client for index, cohort in enumerate(config.cohorts) for client in allocate_clients(
+            beat_table.rows, np.array([row for row in training if beat_table.rows[row]["source_dataset"] == cohort]),
+            config.clients // len(config.cohorts) + int(index < config.clients % len(config.cohorts)), config.split_seed,
+        ))
+    else:
+        clients = allocate_clients(beat_table.rows, training, config.clients, config.split_seed, config.client_partition)
+    if config.window_mode == "single":
+        if transform is None:
+            transform = fit_feature_transform(beat_table.features[training], feature_names(config))
+        if tuple(transform["feature_names"]) != feature_names(config):
+            raise ValueError("The saved transform differs from the configured ECG feature selection.")
+        features = apply_feature_transform(beat_table.features, transform)
+    else:
+        from .multidomain import apply_transform, expanded_features, fit_transform
+
+        raw, schema, window_scores = expanded_features(records, beat_table, config, transform)
+        if transform is None:
+            transform = fit_transform(raw[training], beat_table.labels[training], schema, config)
+        beat_table.manifest["window_scores"] = window_scores
+        features = apply_transform(raw, schema, transform)
+    return Observations(features, beat_table.labels, beat_table.rows,
                         beat_table.manifest, splits, clients, transform)
 
 
 def prepare_external(config: Config, dataset: str, root: Path, transform: dict) -> BeatTable:
     if dataset not in EXTERNAL_DATASETS:
         raise ValueError(f"Unknown external ECG dataset {dataset}.")
-    if tuple(transform.get("feature_names", ())) != feature_names(config):
+    if config.window_mode == "single" and tuple(transform.get("feature_names", ())) != feature_names(config):
         raise ValueError("The saved training transform does not match the configured feature selection.")
-    cohort_config = replace(config, dataset=dataset, data_dir=str(root), groups_csv=None)
+    cohort_config = replace(config, dataset=dataset, data_dir=str(root), groups_csv=None, record_groups=False)
     records, manifest = load_records(cohort_config)
     counts = {record.id: eligible_counts(record, cohort_config) for record in records}
     beats = assemble_beats(records, manifest, cohort_config, counts, {record.id: "external" for record in records})
-    return replace(beats, features=apply_feature_transform(beats.features, transform))
+    if config.window_mode == "single":
+        return replace(beats, features=apply_feature_transform(beats.features, transform))
+    from .multidomain import apply_transform, expanded_features
+
+    raw, schema, window_scores = expanded_features(records, beats, cohort_config, transform)
+    beats.manifest["window_scores"] = window_scores
+    return replace(beats, features=apply_transform(raw, schema, transform))
 
 
 def synthetic_records() -> list[Record]:

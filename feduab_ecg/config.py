@@ -44,6 +44,18 @@ class Config:
     calibration_bins: int = 10
     device: str = "cpu"
     cpu_threads: int = 1
+    window_mode: str = "single"
+    window_count: int = 3
+    fixed_windows: tuple[float, ...] = (0.3, 0.5, 0.8)
+    window_weights: tuple[float, ...] = (0.25, 0.20, 0.15, 0.20, 0.20)
+    feature_families: tuple[str, ...] = ("morphology", "frequency", "wavelet", "quality", "dependency")
+    feature_budget: int = 0
+    correlation_limit: float = 0.95
+    feature_ranking: str = "mutual_information"
+    feature_scaling: str = "robust"
+    client_partition: str = "balanced"
+    record_groups: bool = False
+    cohorts: tuple[str, ...] = ("mitdb", "svdb", "incartdb")
 
     @classmethod
     def load(cls, path: Path) -> "Config":
@@ -53,7 +65,7 @@ class Config:
         unknown = values.keys() - {field.name for field in fields(cls)}
         if unknown:
             raise ValueError(f"Unknown configuration keys: {', '.join(sorted(unknown))}.")
-        for name in ("methods", "hidden_sizes"):
+        for name in ("methods", "hidden_sizes", "fixed_windows", "window_weights", "feature_families", "cohorts"):
             if name in values:
                 if not isinstance(values[name], list):
                     raise ValueError(f"{name} must be a JSON array.")
@@ -63,14 +75,46 @@ class Config:
         return config
 
     def validate(self) -> None:
-        if self.dataset not in ("synthetic", "mitdb", "wfdb"):
-            raise ValueError("dataset must be synthetic, mitdb, or wfdb.")
+        if self.dataset not in ("synthetic", "mitdb", "svdb", "incartdb", "combined", "wfdb"):
+            raise ValueError("Choose synthetic, mitdb, svdb, incartdb, combined or wfdb.")
         if self.dataset != "synthetic" and not isinstance(self.data_dir, str):
             raise ValueError("Set data_dir to the local WFDB directory.")
         if self.dataset == "wfdb" and not isinstance(self.groups_csv, str):
             raise ValueError("Set groups_csv to your verified WFDB record-to-group mapping.")
-        if self.groups_csv is not None and self.dataset != "wfdb":
-            raise ValueError("groups_csv is supported with dataset=wfdb.")
+        if self.groups_csv is not None and (not isinstance(self.groups_csv, str)
+                or self.dataset not in ("wfdb", "svdb", "incartdb", "combined")):
+            raise ValueError("groups_csv is supported for wfdb, svdb, incartdb and combined.")
+        if self.dataset in ("svdb", "incartdb", "combined") and self.groups_csv is None and not self.record_groups:
+            raise ValueError("Set groups_csv for verified grouping or record_groups=true for exploratory record grouping.")
+        if (len(self.cohorts) != len(set(self.cohorts)) or len(self.cohorts) < 2
+                or set(self.cohorts) - {"mitdb", "svdb", "incartdb"}):
+            raise ValueError("cohorts must contain two or three distinct PhysioNet cohorts.")
+        if type(self.record_groups) is not bool:
+            raise ValueError("record_groups must be true or false.")
+        if self.client_partition not in ("balanced", "quantity_imbalanced", "cohort"):
+            raise ValueError("client_partition must be balanced, quantity_imbalanced, or cohort.")
+        if self.client_partition == "cohort" and (self.dataset != "combined" or self.clients < len(self.cohorts)):
+            raise ValueError("Cohort client partitioning needs a combined run with at least one client per cohort.")
+        if self.window_mode not in ("single", "fixed", "training", "record"):
+            raise ValueError("window_mode must be single, fixed, training, or record.")
+        self.require_int("window_count", 1, 9)
+        if (not self.fixed_windows or len(set(self.fixed_windows)) != len(self.fixed_windows)
+                or any(not isinstance(value, (int, float)) or not 0.2 <= value <= 2 for value in self.fixed_windows)):
+            raise ValueError("Choose distinct fixed window durations from 0.2 to 2 seconds.")
+        if (len(self.window_weights) != 5 or any(not isinstance(value, (int, float)) or not math.isfinite(value)
+                or value < 0 for value in self.window_weights) or sum(self.window_weights) <= 0):
+            raise ValueError("Use five nonnegative window weights with positive total weight.")
+        allowed_families = {"morphology", "frequency", "wavelet", "quality", "dependency"}
+        if len(set(self.feature_families)) != len(self.feature_families) or set(self.feature_families) - allowed_families:
+            raise ValueError("Select distinct waveform feature families.")
+        if type(self.feature_budget) is not int or self.feature_budget not in (0, 4, 8, 16, 32, 64):
+            raise ValueError("feature_budget must be 4, 8, 16, 32, 64, or 0 for the full filtered pool.")
+        if self.window_mode == "single" and self.feature_budget:
+            raise ValueError("Compact feature selection uses fixed, training or record window mode.")
+        if not isinstance(self.correlation_limit, (int, float)) or not 0 < self.correlation_limit <= 1:
+            raise ValueError("correlation_limit must be greater than zero and at most one.")
+        if self.feature_ranking not in ("mutual_information", "pearson") or self.feature_scaling not in ("robust", "standard"):
+            raise ValueError("Choose mutual_information or pearson ranking and robust or standard scaling.")
         if not self.methods or any(method not in METHODS for method in self.methods):
             raise ValueError(f"methods must select from {', '.join(METHODS)}.")
         if len(set(self.methods)) != len(self.methods):

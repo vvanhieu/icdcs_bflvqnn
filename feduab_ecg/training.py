@@ -84,21 +84,24 @@ def update_model(
 
 
 @torch.no_grad()
+def probability_draws(model: BayesianMLP, inputs: torch.Tensor, config: Config, seed: int):
+    model.eval()
+    rng = torch.Generator(device=inputs.device).manual_seed(seed)
+    batches = inputs.split(max(config.batch_size, 256))
+    for _ in range(config.eval_mc_samples):
+        draw = model.draw(rng)
+        probabilities = [model.logits_for_draw(batch, draw).squeeze(-1).sigmoid() for batch in batches]
+        yield torch.cat(probabilities).cpu().numpy()
+
+
+@torch.no_grad()
 def predict_torch(
     model: nn.Module, inputs: torch.Tensor, config: Config, seed: int,
 ) -> Prediction:
     model.eval()
-    batches = inputs.split(max(config.batch_size, 256))
     if isinstance(model, BayesianMLP):
-        rng = torch.Generator(device=inputs.device).manual_seed(seed)
-
-        def probability_draws():
-            for _ in range(config.eval_mc_samples):
-                draw = model.draw(rng)
-                probabilities = [model.logits_for_draw(batch, draw).squeeze(-1).sigmoid() for batch in batches]
-                yield torch.cat(probabilities).cpu().numpy()
-
-        return posterior_prediction(probability_draws())
+        return posterior_prediction(probability_draws(model, inputs, config, seed))
+    batches = inputs.split(max(config.batch_size, 256))
     return Prediction(torch.cat([model(batch).squeeze(-1).sigmoid() for batch in batches]).cpu().numpy())
 
 

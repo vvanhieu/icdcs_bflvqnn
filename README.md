@@ -110,6 +110,27 @@ uv run --locked --python 3.12 python -m feduab_ecg.svdb_bootstrap \
 
 Each of 10,000 draws resamples whole SVDB recordings with replacement. A draw uses the same recordings for all beat groups, both variants, and all saved training seeds. Rates weight beats equally within each draw. `record_bootstrap.csv` in the error report directory gives the ablation-minus-baseline change in percentage points, with the 2.5th and 97.5th percentiles. Interval bounds use draws containing the relevant beats and require that at least two recordings contain the group. These exploratory intervals describe recording-level variation conditional on the trained models and their MIT-BIH cutoffs.
 
+### Save the classical reference for a matched comparison
+
+Create the reference after the baseline phase finishes. The command reads the saved 14-feature runs and records paths and hashes for their split, base feature transform, per-seed client schedules, data inventories, and FedUAB checkpoints and scores.
+
+```sh
+uv run --locked --python 3.12 python -m feduab_ecg.reference \
+  --study-dir "/path/to/results/r-sample-study"
+```
+
+The reference is `classical_reference.json` in the study directory. Use its files to carry the same seeds, observations, client membership, round schedules and external cohorts into a later matched run. Keep the linked files with the study. For a comparison on four compact inputs, fit one projection on the MIT-BIH training split and use it for both the compact classical and quantum models. Record the projection separately or as extra metadata alongside the original feature transform.
+
+Once a comparison run has saved the usual training and two-cohort evaluation manifests, check it against the reference.
+
+```sh
+uv run --locked --python 3.12 python -m feduab_ecg.reference \
+  --study-dir "/path/to/results/r-sample-study" \
+  --check-run "/path/to/comparison/training-run" "/path/to/comparison/external-run"
+```
+
+The stage guide covers selective inference, adaptive ECG preprocessing, independent and combined federation, NSTDB robustness, and posterior and resource sweeps. It includes smoke and full-data commands and the files needed to reproduce the classical benchmark. [Classical stages 1.5–1.10](docs/CLASSICAL_STAGES.md)
+
 ## Comparison protocol
 
 - ECG features use a fixed annotated beat window with 250 ms before and 400 ms after the reference annotation by default. The pipeline converts the selected lead to mV, resamples to 256 Hz with anti-aliasing and applies a 0.5–40 Hz zero-phase Butterworth bandpass. The order-four prototype gives an order-eight bandpass before forward–backward application. It drops incomplete windows and extracts morphology, QRS and RR features.

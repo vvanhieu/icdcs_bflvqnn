@@ -12,6 +12,7 @@ from feduab_ecg.data import DATASET_DIRECTORIES, INCART_RECORDS, MITDB_RECORDS, 
 from feduab_ecg.experiment import run, write_json
 from feduab_ecg.external import validate_saved_run
 from feduab_ecg.operating_point import compare, threshold_for_target
+from feduab_ecg.reference import check_run, freeze, REFERENCE_FILE
 from feduab_ecg.study import main, METRICS
 from feduab_ecg.svdb_bootstrap import bootstrap, summarize as summarize_bootstrap
 from feduab_ecg.svdb_errors import audit as audit_svdb_errors
@@ -62,6 +63,8 @@ class StudyTests(unittest.TestCase):
 
             before = {row["seed"]: Path(row["training_run"]) for row in baseline}
             after = {row["seed"]: Path(row["training_run"]) for row in ablation}
+            before_external = {row["seed"]: Path(row["external_run"]) for row in baseline}
+            after_external = {row["seed"]: Path(row["external_run"]) for row in ablation}
             for seed in ("42", "43"):
                 self.assertEqual(
                     sha256_file(before[seed] / "observation_splits.csv"),
@@ -71,6 +74,17 @@ class StudyTests(unittest.TestCase):
                 transform = read_json(after[seed] / "transform.json")
                 self.assertEqual(len(transform["feature_names"]), 13)
                 self.assertNotIn("r_sample_mv", transform["feature_names"])
+
+            manifest_path = output / REFERENCE_FILE
+            frozen = freeze(output, manifest_path)
+            self.assertEqual(frozen["training_seeds"], [42, 43])
+            self.assertEqual(len(frozen["feature_names"]), 14)
+            self.assertIn("r_sample_mv", frozen["feature_names"])
+            self.assertEqual(frozen, read_json(manifest_path))
+            self.assertEqual(frozen, freeze(output, manifest_path))
+            self.assertEqual(check_run(frozen, before["43"], before_external["43"]), 43)
+            with self.assertRaisesRegex(ValueError, "14-feature training transform differs"):
+                check_run(frozen, after["43"], after_external["43"])
 
             feduab_delta = next(row for row in read_csv(output / "ablation/paired_differences.csv")
                                 if (row["dataset"], row["method"], row["metric"]) == (

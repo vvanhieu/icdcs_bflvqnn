@@ -32,6 +32,14 @@ def validation_row(
     }
 
 
+def load_saved_model(method: str, model_path: Path, config: Config, inputs: int, device):
+    if method in TABULAR:
+        return joblib.load(model_path)
+    model = make_neural_model(method, inputs, config, device)
+    model.load_state_dict(torch.load(model_path, map_location=device, weights_only=True))
+    return model
+
+
 def validate_saved_run(training_run: Path, paths: dict[str, Path]) -> Path:
     training_run = training_run.resolve()
     status = json.loads((training_run / "status.json").read_text(encoding="utf-8"))
@@ -63,12 +71,7 @@ def evaluate_cohorts(
     for method in config.methods:
         method_dir = training_run / method
         model_path = method_dir / ("model.joblib" if method in TABULAR else "model.pt")
-        if method in TABULAR:
-            model = joblib.load(model_path)
-        else:
-            model = make_neural_model(method, len(transform["feature_names"]), config, device)
-            model.load_state_dict(torch.load(model_path, map_location=device, weights_only=True))
-        models[method] = model
+        models[method] = load_saved_model(method, model_path, config, len(transform["feature_names"]), device)
         checkpoints[method] = {"file": str(model_path.relative_to(training_run)), "sha256": sha256_file(model_path)}
         outcome = json.loads((method_dir / "metrics.json").read_text(encoding="utf-8"))
         selected[method] = outcome

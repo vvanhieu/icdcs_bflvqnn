@@ -1,5 +1,6 @@
 """Run matched comparisons and save the evidence needed to audit each run."""
 
+from collections import Counter
 from collections.abc import Iterable
 from dataclasses import asdict
 import csv
@@ -92,6 +93,18 @@ def save_data_manifests(run_dir: Path, observations: Observations, schedule: lis
     })
     write_json(run_dir / "dataset.json", observations.manifest)
     write_json(run_dir / "transform.json", observations.transform)
+    write_csv(run_dir / "client_profile.csv", (
+        {"client": number, "dataset": cohort, "annotation_group": group, "beats": count}
+        for number, indices in enumerate(observations.clients)
+        for (cohort, group), count in sorted(Counter(
+            (observations.rows[index].get("source_dataset", observations.rows[index]["dataset"]),
+             observations.rows[index]["annotation_group"]) for index in indices
+        ).items())
+    ))
+    if observations.transform.get("profile") == "multidomain":
+        from .multidomain import feature_dictionary
+
+        write_csv(run_dir / "feature_dictionary.csv", feature_dictionary(observations.transform))
 
 
 def setup_device(config: Config) -> torch.device:
@@ -165,7 +178,7 @@ def execute(config: Config, device: torch.device, run_dir: Path) -> None:
     labels = torch.as_tensor(observations.labels, dtype=torch.float32, device=device)
     test = observations.splits["test"]
     preprocessing_seconds = perf_counter() - start
-    summary = []
+    summary, by_cohort = [], []
     print(f"Prepared {len(observations.labels)} beats across {n_clients} training clients.", flush=True)
     for method in config.methods:
         print(f"Training {method}...", flush=True)
@@ -206,10 +219,21 @@ def execute(config: Config, device: torch.device, run_dir: Path) -> None:
             **{f"test_{name}": metrics[name] for name in COMPARISON_METRICS},
             **resources,
         })
+        if config.dataset == "combined":
+            source = np.array([observations.rows[index]["source_dataset"] for index in test])
+            for cohort in config.cohorts:
+                subset = source == cohort
+                selected = Prediction(predicted.probability[subset])
+                cohort_metrics, _ = score(observations.labels[test][subset], selected,
+                                          config.calibration_bins, fitted.validation["threshold"])
+                by_cohort.append({"dataset": cohort, "method": method, "observations": int(subset.sum()),
+                                  **{key: cohort_metrics[key] for key in COMPARISON_METRICS}})
         print(f"  validation AP {fitted.validation['average_precision']:.4f} | test AP {metrics['average_precision']:.4f}",
               flush=True)
 
     write_csv(run_dir / "comparison.csv", summary)
+    if by_cohort:
+        write_csv(run_dir / "cohort_comparison.csv", by_cohort)
     write_json(run_dir / "timing.json", {
         "data_preparation_seconds": preprocessing_seconds, "total_seconds": perf_counter() - start,
     })
