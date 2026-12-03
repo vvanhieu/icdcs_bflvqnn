@@ -19,6 +19,7 @@ from .uncertainty import analyze_predictions
 METHODS = ("fedavg", "fedavg_vqnn", "feduab", "feduab_vqnn")
 CENTRAL_METHODS = ("mlp", "vqnn")
 MATCHED_METHODS = ("vqnn", "fedavg_vqnn")
+STUDY_METRICS = (*COMPARISON_METRICS, "accuracy")
 
 
 def save_scores(output: Path, rows: list[dict]) -> None:
@@ -27,7 +28,7 @@ def save_scores(output: Path, rows: list[dict]) -> None:
         groups[row["dataset"], row["method"]].append(row)
     summary = []
     for (dataset, method), group in groups.items():
-        for metric in COMPARISON_METRICS:
+        for metric in STUDY_METRICS:
             values = [row[metric] for row in group if row[metric] is not None]
             summary.append({
                 "dataset": dataset, "method": method, "metric": metric, "n_seeds": len(values),
@@ -35,6 +36,18 @@ def save_scores(output: Path, rows: list[dict]) -> None:
             })
     write_csv(output / "per_seed.csv", rows)
     write_csv(output / "summary.csv", summary)
+
+
+def print_comparison(path: Path) -> None:
+    print("\nSeed  Dataset    Split       Method           Best step   Accuracy   Balanced acc.   AP")
+    with path.open(newline="", encoding="utf-8") as stream:
+        for row in csv.DictReader(stream):
+            accuracy, balanced, ap = (
+                f"{float(row[metric]):.4f}" if row[metric] else "n/a"
+                for metric in ("accuracy", "balanced_accuracy", "average_precision")
+            )
+            print(f"{row['seed']:>4}  {row['dataset']:<9}  {row['evaluation_split']:<10}  {row['method']:<15}"
+                  f"  {row['best_step']:>9}   {accuracy:>8}   {balanced:>13}   {ap:>6}")
 
 
 def run_study(study_dir: Path, profile: str, requested_seeds: list[int] | None, smoke: bool,
@@ -107,7 +120,9 @@ def run_study(study_dir: Path, profile: str, requested_seeds: list[int] | None, 
             config = replace(config, central_epochs=central_epochs)
             budget = f"{central_epochs} centralized epochs"
         else:
-            budget = f"{config.rounds} rounds"
+            units = "round" if config.rounds == 1 else "rounds"
+            budget = (f"{config.rounds} {units}, {config.local_epochs} local epochs per round, "
+                      f"{config.train_mc_samples} training and {config.eval_mc_samples} evaluation draws for Bayesian models")
         print(f"Training {profile} and matched controls for seed {seed}, {budget}", flush=True)
         training = run(config, output, reference=reference, evaluation_split=evaluation_split,
                        full_participation=matched)
@@ -141,7 +156,8 @@ def run_study(study_dir: Path, profile: str, requested_seeds: list[int] | None, 
                                      "train_auroc": training_metrics["auroc"]} if training_metrics else {})
                 rows.append({**context,
                              **{key: metrics[key] for key in ("observations", "threshold", *COMPARISON_METRICS)},
-                             **training_summary})
+                             **training_summary, "accuracy": metrics["accuracy"], "evaluation_split": split,
+                             "best_step": saved_metrics.get("best_step", saved_metrics.get("mitdb_best_step"))})
                 if method in BAYESIAN:
                     _, scores, points = analyze_predictions(folder / method, split)
                     detection.extend({**context, **row} for row in scores)
@@ -180,11 +196,11 @@ def main() -> None:
                            matched_passes=args.matched_passes, angle_mapping=args.angle_mapping)
     except (OSError, ValueError, KeyError) as error:
         parser.exit(2, f"VQNN study failed. {error}\n")
-    print(f"VQNN comparison saved to {output / 'summary.csv'}")
+    print_comparison(output / "per_seed.csv")
+    print(f"Per-seed comparison saved to {output / 'per_seed.csv'}")
+    print(f"VQNN summary saved to {output / 'summary.csv'}")
     if args.validation_only or args.matched_passes is not None:
         print(f"Validation curve saved to {output / 'validation_curve.csv'}")
-        if args.central_epochs is not None or args.matched_passes is not None:
-            print(f"Training and validation scores saved to {output / 'per_seed.csv'}")
 
 
 if __name__ == "__main__":

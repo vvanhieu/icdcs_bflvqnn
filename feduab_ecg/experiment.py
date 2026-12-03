@@ -298,6 +298,9 @@ def execute(config: Config, device: torch.device, run_dir: Path, *, reference: d
             result += f" | training AP {scores['train']['average_precision']:.4f}"
         if evaluation_split == "test":
             result += f" | test AP {metrics['average_precision']:.4f}"
+        if config.vqnn_profile is not None:
+            result += (f" | {evaluation_split} accuracy {metrics['accuracy']:.4f}"
+                       f" | balanced accuracy {metrics['balanced_accuracy']:.4f} | best step {fitted.best_step}")
         print(result, flush=True)
 
     write_csv(run_dir / "comparison.csv", summary)

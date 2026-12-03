@@ -53,6 +53,8 @@ The matched-pass Q6–L4 pilot processed 1,201 generated training beats per meth
 
 The complete diagnostic command ran on the frozen generated WFDB reference. The original and half-angle variants ran through the regular matched-pass entry point. On real MIT-BIH recordings from a pinned mirror, the validation audit reproduced the supplied scores, the diagnostic saved 22 checkpoints and 13 figures in both PNG and PDF, and a second training seed completed the paired confirmation. [MIT-BIH findings](VQNN_DIAGNOSTIC_FINDINGS.md)
 
+A one-round workflow check on generated WFDB records used the original angle range, five local epochs and the archived five training and 30 evaluation draws for the Bayesian models. All four models produced a validation comparison with their selected step, accuracy, balanced accuracy and AP. [Full-training command](GAUSSIAN_FEDUAB_VQNN.md#full-training-with-the-original-angle-range)
+
 ## Synthetic ECG run
 
 The run processed 478 eligible beats from 14 generated recordings in 13 groups. The train, validation and test splits contained 341, 62 and 75 beats. Four training clients shared the same schedule across two federated rounds.

@@ -65,6 +65,18 @@ Use `--external` with the first study command to score the saved SVDB and INCART
 
 Each run saves `comparison.csv`, `circuit.json`, the input transform, client and split manifests, per-method checkpoints, and prediction, uncertainty and calibration files. The study adds `runs.csv`, `per_seed.csv`, `summary.csv`, `error_detection.csv` and `risk_coverage.csv`. Timing, parameter counts and simulated payload bytes use the same reporting code as the classical benchmark. Statevector evolution counts describe batched simulation work per input and draw.
 
+## Full training with the original angle range
+
+The following command uses `π × tanh(x_scaled)` and replays the archived MIT-BIH training budget for seed 42. With the original configuration, this gives 100 communication rounds, five local epochs, five posterior draws per Bayesian training update and 30 draws for Bayesian evaluation. FedAvg-MLP, FedAvg-VQNN, FedUAB-MLP and Gaussian FedUAB-VQNN share the saved split, client schedule, 12 inputs and AdamW settings.
+
+```sh
+uv run --locked --python 3.12 python -m feduab_ecg.vqnn_study \
+  --study-dir "$STUDY" --profile q6-l4 --angle-mapping pi_times_tanh \
+  --seeds 42 --validation-only
+```
+
+The terminal prints progress by round and a comparison of the validation-selected checkpoints. Read the selected round, accuracy, balanced accuracy, AP, sensitivity and specificity in `per_seed.csv`. The cutoff for accuracy is selected by balanced accuracy on MIT-BIH validation. Use `validation_curve.csv` to see whether AP improves with additional training. The selected checkpoint maximizes validation AP over the completed schedule.
+
 ## Compare equal passes through the training data
 
 The validation-only pilot compares the deterministic pooled circuit with the same circuit trained by FedAvg using all saved training clients. One pooled epoch and one full-participation round each process every training beat once. The inputs, initial weights, batch size and AdamW settings match. Each client trains for one local epoch before the server averages parameters.

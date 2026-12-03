@@ -17,7 +17,7 @@ from feduab_ecg.reference import check_run, freeze, REFERENCE_FILE
 from feduab_ecg.study import main, METRICS
 from feduab_ecg.svdb_bootstrap import bootstrap, summarize as summarize_bootstrap
 from feduab_ecg.svdb_errors import audit as audit_svdb_errors
-from feduab_ecg.vqnn_study import run_study as run_vqnn_study
+from feduab_ecg.vqnn_study import print_comparison, run_study as run_vqnn_study
 from test_external import read_csv, read_json, write_recordings
 
 
@@ -112,6 +112,27 @@ class StudyTests(unittest.TestCase):
             for row in read_csv(pilot / "per_seed.csv"):
                 self.assertTrue(row["train_average_precision"])
                 self.assertNotIn("test", read_json(pooled_comparison / row["method"] / "metrics.json"))
+
+            full = run_vqnn_study(output, "q4-l2", [42], False, False, None,
+                                  validation_only=True, angle_mapping="pi_times_tanh")
+            full_run = Path(read_csv(full / "runs.csv")[0]["training_run"])
+            original_budget = Config.load(before["42"] / "config.json")
+            full_budget = Config.load(full_run / "config.json")
+            for field in ("rounds", "local_epochs", "train_mc_samples", "eval_mc_samples"):
+                self.assertEqual(getattr(full_budget, field), getattr(original_budget, field))
+            self.assertEqual(read_json(full_run / "clients.json"), read_json(before["42"] / "clients.json"))
+            self.assertEqual(read_json(full_run / "transform.json")["dense_angle"]["angle_mapping"], "pi_times_tanh")
+            scores = read_csv(full / "per_seed.csv")
+            self.assertEqual({row["method"] for row in scores}, {"fedavg", "fedavg_vqnn", "feduab", "feduab_vqnn"})
+            for row in scores:
+                saved = read_json(full_run / row["method"] / "metrics.json")
+                self.assertEqual(row["evaluation_split"], "validation")
+                self.assertEqual(int(row["best_step"]), saved["best_step"])
+                self.assertEqual(float(row["accuracy"]), saved["validation"]["accuracy"])
+            with redirect_stdout(io.StringIO()) as comparison:
+                print_comparison(full / "per_seed.csv")
+            self.assertIn("Balanced acc.", comparison.getvalue())
+            self.assertIn("feduab_vqnn", comparison.getvalue())
 
             feduab_delta = next(row for row in read_csv(output / "ablation/paired_differences.csv")
                                 if (row["dataset"], row["method"], row["metric"]) == (
