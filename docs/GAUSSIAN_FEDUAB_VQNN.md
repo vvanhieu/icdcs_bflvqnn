@@ -86,6 +86,19 @@ uv run --locked --python 3.12 python -m feduab_ecg.posterior_sweep \
 
 The report in `posterior-sweep/<run-id>/posterior_samples.csv` includes AP, AUROC, NLL, Brier score and expected calibration error. Comparing the original draw count with a larger count measures sensitivity to the inference budget for this checkpoint. Comparing the posterior mean parameter prediction with the predictive average shows how averaging over sampled parameters changes the ranking. Either comparison uses fixed trained weights and MIT-BIH validation.
 
+### Compare local KL weights
+
+Li, Hu and Wang use the broadcast Gaussian as the local prior and balance mean batch negative log likelihood against Gaussian KL in Eq. 10. The original experiments use a KL weight of `0.0001`. Duffield, Benedetti and Rosenkranz explain how the weight of the data term relative to the prior shapes a circuit posterior in §2. Their Laplace-prior MAP estimates and SGLD samples form separate posterior learning methods. The discussion of angular variational families and correlated von Mises priors in §6 motivates future comparisons with the current Gaussian family. [FedUAB paper](https://doi.org/10.1016/j.neunet.2025.107135) · [Bayesian learning of parameterised quantum circuits](https://doi.org/10.1088/2632-2153/acc8b7)
+
+When higher evaluation draw counts give similar AP, test the strength of the local KL penalty. The run begins from the saved configuration's initial distribution and replays the same prefix of the client schedule. It uses the saved split, feature transform, optimizer and posterior draw counts. The reference scores come from the corresponding prefix of the completed run.
+
+```sh
+uv run --locked --python 3.12 python -m feduab_ecg.vqnn_kl_study \
+  --reference-run "$RUN" --rounds 30 --kl-weights 0.00003
+```
+
+Read `kl-study/<run-id>/comparison.csv` for AP, NLL and calibration at the validation-selected checkpoints. The reference calibration metrics are available when its saved checkpoint falls within the round budget. `validation_curve.csv` includes the weighted KL contribution to the local objective and the per-round training and validation metrics. A lower KL weight gives the client data term more influence. The outcome depends on how that change affects local adaptation and client drift.
+
 ## Compare equal passes through the training data
 
 The validation-only pilot compares the deterministic pooled circuit with the same circuit trained by FedAvg using all saved training clients. One pooled epoch and one full-participation round each process every training beat once. The inputs, initial weights, batch size and AdamW settings match. Each client trains for one local epoch before the server averages parameters.

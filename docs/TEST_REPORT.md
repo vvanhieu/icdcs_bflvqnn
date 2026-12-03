@@ -11,7 +11,7 @@ uv run --locked python -m compileall -q feduab_ecg tests
 
 ## Automated checks
 
-All 31 tests passed. They cover:
+All 32 tests passed. They cover:
 
 - Group-disjoint splits, exactly-once assignment to clients and train-only scaling.
 - Actual WFDB file reads on generated 360 Hz records, including shared group IDs, expected resampled positions, boundary and label exclusions, file hashing, and missing input errors.
@@ -30,6 +30,7 @@ All 31 tests passed. They cover:
 - Alternate angle maps preserve the fitted training feature ordering and replay exactly. The saved-prediction audit recomputes metrics and rejects a permuted validation prediction file.
 - Centralized Gaussian VQNN training updates the posterior means and dispersions. Optional tracing reproduces the same selected model state and validation metrics exactly.
 - One-client deterministic and Gaussian rounds reproduce a matched direct local update. The regression at the standard-deviation floor verifies exact preservation of the raw posterior parameters.
+- The KL study reads the control from the saved run and verifies matched features, split, client participation and optimizer step counts for the new trial.
 - Analytic Gaussian conflation, agreement with the archived FedUAB server on unequal sample counts, and stability at extreme dispersion values.
 - Gradient flow through posterior means and dispersions, probability averaging, variance decomposition and single-class metric handling.
 - Two end-to-end CPU experiments with identical splits, client schedules, test probabilities and metrics for a fixed seed. The tests also verify validation-only checkpoint selection, posterior parameter updates and payload calculations.
@@ -54,6 +55,8 @@ The matched-pass Q6–L4 pilot processed 1,201 generated training beats per meth
 The complete diagnostic command ran on the frozen generated WFDB reference. The original and half-angle variants ran through the regular matched-pass entry point. On real MIT-BIH recordings from a pinned mirror, the validation audit reproduced the supplied scores, the diagnostic saved 22 checkpoints and 13 figures in both PNG and PDF, and a second training seed completed the paired confirmation. [MIT-BIH findings](VQNN_DIAGNOSTIC_FINDINGS.md)
 
 A one-round workflow check on generated WFDB records used the original angle range, five local epochs and the archived five training and 30 evaluation draws for the Bayesian models. All four models produced a validation comparison with their selected step, accuracy, balanced accuracy and AP. [Full-training command](GAUSSIAN_FEDUAB_VQNN.md#full-training-with-the-original-angle-range)
+
+The saved-run KL comparison executed on the generated full-angle fixture and on the five-round MIT-BIH full-angle pilot. In the five-round pilot the lower weight gave AP 0.0684 versus the saved 0.0665. Both runs used that pilot's one-local-epoch budget. [KL comparison command](GAUSSIAN_FEDUAB_VQNN.md#compare-local-kl-weights)
 
 ## Synthetic ECG run
 

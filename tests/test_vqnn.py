@@ -19,6 +19,7 @@ from feduab_ecg.posterior_sweep import sweep_vqnn
 from feduab_ecg.study import read_json
 from feduab_ecg.training import derive_seed, predict_model
 from feduab_ecg.vqnn import DenseAngleCircuit, DenseAngleVQNN, GaussianVQNN
+from feduab_ecg.vqnn_kl_study import compare_kl
 
 
 def explicit_two_qubit_readout(x, rotations, couplings, reupload):
@@ -170,3 +171,31 @@ class VQNNTests(unittest.TestCase):
                 self.assertEqual([int(row["step"]) for row in history], [1, 2])
             quantum_resources = read_json(result / "vqnn" / "metrics.json")["resources"]
             self.assertEqual(quantum_resources["training_statevector_evolutions"], 2 * train_count)
+
+    def test_kl_trial_reuses_saved_split_and_matches_round_budget(self):
+        path = Path(__file__).resolve().parents[1] / "configs/vqnn-smoke.json"
+        config = replace(Config.load(path), methods=("fedavg", "feduab_vqnn"), rounds=2, local_epochs=2,
+                         train_mc_samples=2)
+        with TemporaryDirectory() as directory, redirect_stdout(io.StringIO()):
+            reference = run(config, Path(directory), evaluation_split="validation")
+            study = compare_kl(reference, 2, (0.00003,))
+            with (study / "comparison.csv").open(newline="") as stream:
+                baseline, trial = csv.DictReader(stream)
+            trained = Path(trial["training_run"])
+            self.assertEqual(baseline["condition"], "reference")
+            self.assertEqual(Path(baseline["training_run"]), reference)
+            self.assertEqual(Config.load(trained / "config.json"),
+                             replace(config, methods=("feduab_vqnn",), kl_weight=0.00003))
+            self.assertEqual(read_json(trained / "status.json"), {"state": "completed", "evaluation_split": "validation"})
+            self.assertEqual(read_json(trained / "clients.json"), read_json(reference / "clients.json"))
+            self.assertEqual((trained / "observation_splits.csv").read_bytes(),
+                             (reference / "observation_splits.csv").read_bytes())
+            self.assertEqual(read_json(trained / "transform.json"), read_json(reference / "transform.json"))
+            with (study / "validation_curve.csv").open(newline="") as stream:
+                curve = list(csv.DictReader(stream))
+            self.assertEqual(len(curve), 4)
+            for original, changed in zip(curve[:2], curve[2:], strict=True):
+                for field in ("step", "training_observations", "optimizer_steps"):
+                    self.assertEqual(original[field], changed[field])
+            self.assertAlmostEqual(float(trial["ap_change"]),
+                                   float(trial["average_precision"]) - float(baseline["average_precision"]))
