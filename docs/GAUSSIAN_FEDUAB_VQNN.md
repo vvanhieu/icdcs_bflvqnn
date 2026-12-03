@@ -77,6 +77,15 @@ uv run --locked --python 3.12 python -m feduab_ecg.vqnn_study \
 
 The terminal prints progress by round and a comparison of the validation-selected checkpoints. Read the selected round, accuracy, balanced accuracy, AP, sensitivity and specificity in `per_seed.csv`. The cutoff for accuracy is selected by balanced accuracy on MIT-BIH validation. Use `validation_curve.csv` to see whether AP improves with additional training. The selected checkpoint maximizes validation AP over the completed schedule.
 
+To diagnose a gap between FedAvg-VQNN and Gaussian FedUAB-VQNN, set `RUN` to the saved training directory that contains `feduab_vqnn/model.pt`. This command reloads the selected Gaussian checkpoint and replays its saved validation predictions. It compares the circuit at the posterior mean parameters with predictive averages over nested sets of posterior draws. The saved validation threshold applies to every setting.
+
+```sh
+uv run --locked --python 3.12 python -m feduab_ecg.posterior_sweep \
+  --vqnn-run "$RUN" --draws 10 30 50 100
+```
+
+The report in `posterior-sweep/<run-id>/posterior_samples.csv` includes AP, AUROC, NLL, Brier score and expected calibration error. Comparing the original draw count with a larger count measures sensitivity to the inference budget for this checkpoint. Comparing the posterior mean parameter prediction with the predictive average shows how averaging over sampled parameters changes the ranking. Either comparison uses fixed trained weights and MIT-BIH validation.
+
 ## Compare equal passes through the training data
 
 The validation-only pilot compares the deterministic pooled circuit with the same circuit trained by FedAvg using all saved training clients. One pooled epoch and one full-participation round each process every training beat once. The inputs, initial weights, batch size and AdamW settings match. Each client trains for one local epoch before the server averages parameters.

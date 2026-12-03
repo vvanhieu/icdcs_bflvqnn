@@ -15,6 +15,7 @@ from feduab_ecg.data import load_records, prepare
 from feduab_ecg.experiment import run
 from feduab_ecg.external import load_saved_model
 from feduab_ecg.models import aggregate
+from feduab_ecg.posterior_sweep import sweep_vqnn
 from feduab_ecg.study import read_json
 from feduab_ecg.training import derive_seed, predict_model
 from feduab_ecg.vqnn import DenseAngleCircuit, DenseAngleVQNN, GaussianVQNN
@@ -134,6 +135,18 @@ class VQNNTests(unittest.TestCase):
             self.assertIn("validation_auroc", history[0])
             self.assertAlmostEqual(float(history[metrics["best_step"] - 1]["validation_average_precision"]),
                                    metrics["validation"]["average_precision"])
+
+            posterior = sweep_vqnn(result, (2, 5))
+            protocol = read_json(posterior / "protocol.json")
+            self.assertEqual(protocol["best_step"], metrics["best_step"])
+            self.assertEqual(protocol["draw_budgets"], [2, 4, 5])
+            self.assertEqual(protocol["replay_max_probability_error"], 0)
+            with (posterior / "posterior_samples.csv").open(newline="") as stream:
+                estimates = {int(row["draws"]): row for row in csv.DictReader(stream)}
+            self.assertEqual(estimates[0]["mode"], "posterior_mean_parameters")
+            self.assertEqual(estimates[4]["saved_draw_budget"], "True")
+            self.assertEqual(float(estimates[4]["average_precision"]), metrics["validation"]["average_precision"])
+            self.assertEqual({float(row["threshold"]) for row in estimates.values()}, {metrics["validation"]["threshold"]})
 
     def test_centralized_validation_scores_selected_models_on_pooled_training_beats(self):
         path = Path(__file__).resolve().parents[1] / "configs/vqnn-smoke.json"
