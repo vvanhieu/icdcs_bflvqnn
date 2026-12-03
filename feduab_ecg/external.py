@@ -68,10 +68,11 @@ def evaluate_cohorts(
     transform_path: Path, device: torch.device, run_dir: Path,
 ) -> None:
     models, checkpoints, selected, summary = {}, {}, {}, []
+    inputs = len(transform.get("dense_angle", transform)["feature_names"])
     for method in config.methods:
         method_dir = training_run / method
         model_path = method_dir / ("model.joblib" if method in TABULAR else "model.pt")
-        models[method] = load_saved_model(method, model_path, config, len(transform["feature_names"]), device)
+        models[method] = load_saved_model(method, model_path, config, inputs, device)
         checkpoints[method] = {"file": str(model_path.relative_to(training_run)), "sha256": sha256_file(model_path)}
         outcome = json.loads((method_dir / "metrics.json").read_text(encoding="utf-8"))
         selected[method] = outcome

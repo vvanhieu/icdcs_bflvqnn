@@ -131,6 +131,10 @@ uv run --locked --python 3.12 python -m feduab_ecg.reference \
 
 The stage guide covers selective inference, adaptive ECG preprocessing, independent and combined federation, NSTDB robustness, and posterior and resource sweeps. It includes smoke and full-data commands and the files needed to reproduce the classical benchmark. [Classical stages 1.5–1.10](docs/CLASSICAL_STAGES.md)
 
+## Gaussian FedUAB-VQNN
+
+The S5 baseline uses Dense-Angle circuits with data re-uploading and Z/ZZ expectations. It compares FedAvg and Gaussian FedUAB in circuit and classical models that share the same compact input transform. The guide includes a synthetic Q4–L2 check and a Q6–L4 run using the saved MIT-BIH split and client schedule. [Gaussian FedUAB-VQNN](docs/GAUSSIAN_FEDUAB_VQNN.md)
+
 ## Comparison protocol
 
 - ECG features use a fixed annotated beat window with 250 ms before and 400 ms after the reference annotation by default. The pipeline converts the selected lead to mV, resamples to 256 Hz with anti-aliasing and applies a 0.5–40 Hz zero-phase Butterworth bandpass. The order-four prototype gives an order-eight bandpass before forward–backward application. It drops incomplete windows and extracts morphology, QRS and RR features.

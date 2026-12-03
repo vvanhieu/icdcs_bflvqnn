@@ -555,6 +555,15 @@ def prepare(config: Config, transform: dict | None = None) -> Observations:
             transform = fit_transform(raw[training], beat_table.labels[training], schema, config)
         beat_table.manifest["window_scores"] = window_scores
         features = apply_transform(raw, schema, transform)
+    if config.vqnn_profile is not None:
+        from .vqnn_inputs import apply_angles, fit_angles
+
+        names = list(transform["feature_names"])
+        angle_transform = transform.get("dense_angle")
+        if angle_transform is None:
+            angle_transform = fit_angles(features[training], beat_table.labels[training], names, config.vqnn_profile)
+            transform = {**transform, "dense_angle": angle_transform}
+        features = apply_angles(features, names, angle_transform, config.vqnn_profile)
     return Observations(features, beat_table.labels, beat_table.rows,
                         beat_table.manifest, splits, clients, transform)
 
@@ -569,12 +578,18 @@ def prepare_external(config: Config, dataset: str, root: Path, transform: dict) 
     counts = {record.id: eligible_counts(record, cohort_config) for record in records}
     beats = assemble_beats(records, manifest, cohort_config, counts, {record.id: "external" for record in records})
     if config.window_mode == "single":
-        return replace(beats, features=apply_feature_transform(beats.features, transform))
-    from .multidomain import apply_transform, expanded_features
+        features = apply_feature_transform(beats.features, transform)
+    else:
+        from .multidomain import apply_transform, expanded_features
 
-    raw, schema, window_scores = expanded_features(records, beats, cohort_config, transform)
-    beats.manifest["window_scores"] = window_scores
-    return replace(beats, features=apply_transform(raw, schema, transform))
+        raw, schema, window_scores = expanded_features(records, beats, cohort_config, transform)
+        beats.manifest["window_scores"] = window_scores
+        features = apply_transform(raw, schema, transform)
+    if config.vqnn_profile is not None:
+        from .vqnn_inputs import apply_angles
+
+        features = apply_angles(features, list(transform["feature_names"]), transform["dense_angle"], config.vqnn_profile)
+    return replace(beats, features=features)
 
 
 def synthetic_records() -> list[Record]:

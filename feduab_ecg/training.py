@@ -11,10 +11,10 @@ from sklearn.linear_model import LogisticRegression
 from torch import nn
 from torch.nn import functional as F
 
-from .config import Config, FEDERATED
+from .config import BAYESIAN, Config, FEDERATED, VQNN_METHODS, VQNN_PROFILES
 from .data import Observations
-from .metrics import Prediction, posterior_prediction, score
-from .models import BayesianMLP, aggregate, deterministic_mlp
+from .metrics import Prediction, balanced_accuracy_threshold, posterior_prediction, score
+from .models import BayesianMLP, GaussianModel, aggregate, deterministic_mlp
 
 
 @dataclass
@@ -32,6 +32,16 @@ def derive_seed(*values: int) -> int:
 
 
 def make_neural_model(method: str, inputs: int, config: Config, device: torch.device) -> nn.Module:
+    if method in VQNN_METHODS:
+        from .vqnn import DenseAngleVQNN, GaussianVQNN
+
+        qubits, layers = VQNN_PROFILES[config.vqnn_profile]
+        if inputs != 2 * qubits:
+            raise ValueError(f"{config.vqnn_profile} needs {2 * qubits} Dense-Angle inputs.")
+        model = DenseAngleVQNN(qubits, layers, config.vqnn_reupload)
+        if method in BAYESIAN:
+            model = GaussianVQNN(model, config.initial_variance, config.variance_reduction)
+        return model.to(device)
     model = deterministic_mlp(inputs, config.hidden_sizes)
     if method == "feduab":
         model = BayesianMLP(model, config.initial_variance, config.variance_reduction)
@@ -49,13 +59,14 @@ def update_model(
     prior: dict[str, torch.Tensor] | None = None,
     proximal: float = 0.0,
 ) -> dict:
-    optimizer = torch.optim.SGD(model.parameters(), lr=config.learning_rate)
+    optimizer_class = torch.optim.AdamW if config.optimizer == "adamw" else torch.optim.SGD
+    optimizer = optimizer_class(model.parameters(), lr=config.learning_rate, weight_decay=config.weight_decay)
     shuffle = torch.Generator().manual_seed(seed)
     noise = torch.Generator(device=features.device).manual_seed(derive_seed(seed, 1))
     rows = torch.as_tensor(indices, device=features.device)
     model.train()
     total = torch.zeros(2, device=features.device, dtype=torch.float64)
-    bayesian = isinstance(model, BayesianMLP)
+    bayesian = isinstance(model, GaussianModel)
     for _ in range(epochs):
         order = rows[torch.randperm(len(rows), generator=shuffle).to(features.device)]
         for batch in order.split(config.batch_size):
@@ -75,6 +86,8 @@ def update_model(
                     distance = sum((weights - prior[name]).square().sum() for name, weights in model.named_parameters())
                     regularizer = 0.5 * proximal * distance
             (nll + regularizer).backward()
+            if config.gradient_clip_norm is not None:
+                nn.utils.clip_grad_norm_(model.parameters(), config.gradient_clip_norm, error_if_nonfinite=True)
             optimizer.step()
             total += torch.stack((nll.detach(), regularizer.detach())).double() * len(batch)
     loss = (total / (epochs * len(rows))).tolist()
@@ -84,7 +97,7 @@ def update_model(
 
 
 @torch.no_grad()
-def probability_draws(model: BayesianMLP, inputs: torch.Tensor, config: Config, seed: int):
+def probability_draws(model: GaussianModel, inputs: torch.Tensor, config: Config, seed: int):
     model.eval()
     rng = torch.Generator(device=inputs.device).manual_seed(seed)
     batches = inputs.split(max(config.batch_size, 256))
@@ -99,7 +112,7 @@ def predict_torch(
     model: nn.Module, inputs: torch.Tensor, config: Config, seed: int,
 ) -> Prediction:
     model.eval()
-    if isinstance(model, BayesianMLP):
+    if isinstance(model, GaussianModel):
         return posterior_prediction(probability_draws(model, inputs, config, seed))
     batches = inputs.split(max(config.batch_size, 256))
     return Prediction(torch.cat([model(batch).squeeze(-1).sigmoid() for batch in batches]).cpu().numpy())
@@ -121,10 +134,10 @@ def fit_tabular(method: str, observations: Observations, config: Config) -> Fitt
     start = perf_counter()
     model.fit(observations.features[train], observations.labels[train])
     train_seconds = perf_counter() - start
-    validation, _ = score(
-        observations.labels[valid], Prediction(model.predict_proba(observations.features[valid])[:, 1]),
-        config.calibration_bins,
-    )
+    labels = observations.labels[valid]
+    prediction = Prediction(model.predict_proba(observations.features[valid])[:, 1])
+    threshold = balanced_accuracy_threshold(labels, prediction.probability) if config.threshold_selection == "balanced_accuracy" else 0.5
+    validation, _ = score(labels, prediction, config.calibration_bins, threshold)
     return Fitted(model, 1, validation, [{"step": 1, "training_seconds": train_seconds}], [], None)
 
 
@@ -132,7 +145,7 @@ def fit_neural(
     method: str, observations: Observations, config: Config,
     features: torch.Tensor, labels: torch.Tensor, schedule: list[list[int]],
 ) -> Fitted:
-    bayesian = method == "feduab"
+    bayesian = method in BAYESIAN
     federated = method in FEDERATED
     torch.manual_seed(config.seed)
     model = make_neural_model(method, features.shape[1], config, features.device)
@@ -196,6 +209,11 @@ def fit_neural(
         if steps > 10 and (step == 1 or step % max(1, steps // 10) == 0 or step == steps):
             print(f"  {method} {step}/{steps} | validation AP {validation['average_precision']:.4f}", flush=True)
     model.load_state_dict(best_state)
+    if config.threshold_selection == "balanced_accuracy":
+        prediction = predict_torch(model, valid_features, config, selection_seed)
+        valid_labels = observations.labels[valid]
+        cutoff = balanced_accuracy_threshold(valid_labels, prediction.probability)
+        best_validation, _ = score(valid_labels, prediction, config.calibration_bins, cutoff)
 
     return Fitted(model, best_step, best_validation, history, client_history,
                   sum(parameter.numel() for parameter in model.parameters()))

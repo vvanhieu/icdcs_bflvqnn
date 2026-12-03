@@ -18,6 +18,11 @@ def inverse_softplus(sigma: torch.Tensor) -> torch.Tensor:
     return sigma + torch.log(-torch.expm1(-sigma))
 
 
+def gaussian_draw(mu: torch.Tensor, rho: torch.Tensor, generator: torch.Generator) -> torch.Tensor:
+    noise = torch.randn(mu.shape, dtype=mu.dtype, device=mu.device, generator=generator)
+    return mu + standard_deviation(rho) * noise
+
+
 def deterministic_mlp(inputs: int, hidden_sizes: tuple[int, ...]) -> nn.Sequential:
     modules = []
     for source, target in zip((inputs, *hidden_sizes), hidden_sizes):
@@ -45,14 +50,28 @@ class BayesianLinear(nn.Module):
         return mean + variance.sqrt() * noise
 
     def draw(self, generator: torch.Generator) -> tuple[torch.Tensor, torch.Tensor]:
-        draws = []
-        for mu, rho in ((self.weight_mu, self.weight_rho), (self.bias_mu, self.bias_rho)):
-            noise = torch.randn(mu.shape, dtype=mu.dtype, device=mu.device, generator=generator)
-            draws.append(mu + standard_deviation(rho) * noise)
-        return draws[0], draws[1]
+        return (gaussian_draw(self.weight_mu, self.weight_rho, generator),
+                gaussian_draw(self.bias_mu, self.bias_rho, generator))
 
 
-class BayesianMLP(nn.Module):
+class GaussianModel(nn.Module):
+    """Shared KL for diagonal Gaussian models stored as mean and softplus-scale pairs."""
+
+    def kl_divergence(self, prior: dict[str, torch.Tensor]) -> torch.Tensor:
+        terms = []
+        parameters = dict(self.named_parameters())
+        for name, rho in parameters.items():
+            if not name.endswith("_rho"):
+                continue
+            mu_name = name.removesuffix("_rho") + "_mu"
+            sigma, prior_sigma = standard_deviation(rho), standard_deviation(prior[name])
+            log_ratio = sigma.log() - prior_sigma.log()
+            mean_difference = (parameters[mu_name] - prior[mu_name]) / prior_sigma
+            terms.append((0.5 * (torch.expm1(2 * log_ratio) + mean_difference.square()) - log_ratio).sum())
+        return torch.stack(terms).sum()
+
+
+class BayesianMLP(GaussianModel):
     def __init__(self, template: nn.Sequential, initial_variance: float, variance_reduction: float):
         super().__init__()
         layers = [layer for layer in template if isinstance(layer, nn.Linear)]
@@ -74,19 +93,6 @@ class BayesianMLP(nn.Module):
         for weight, bias in draw[:-1]:
             features = F.relu(F.linear(features, weight, bias))
         return F.linear(features, *draw[-1])
-
-    def kl_divergence(self, prior: dict[str, torch.Tensor]) -> torch.Tensor:
-        terms = []
-        parameters = dict(self.named_parameters())
-        for name, rho in parameters.items():
-            if not name.endswith("_rho"):
-                continue
-            mu_name = name.removesuffix("_rho") + "_mu"
-            sigma, prior_sigma = standard_deviation(rho), standard_deviation(prior[name])
-            log_ratio = sigma.log() - prior_sigma.log()
-            mean_difference = (parameters[mu_name] - prior[mu_name]) / prior_sigma
-            terms.append((0.5 * (torch.expm1(2 * log_ratio) + mean_difference.square()) - log_ratio).sum())
-        return torch.stack(terms).sum()
 
 
 def gaussian_conflation(

@@ -1,0 +1,19 @@
+{
+  "dataset": "synthetic",
+  "methods": ["fedavg", "fedavg_vqnn", "feduab", "feduab_vqnn"],
+  "vqnn_profile": "q4-l2",
+  "vqnn_reupload": true,
+  "seed": 42,
+  "split_seed": 42,
+  "rounds": 1,
+  "clients": 4,
+  "clients_per_round": 2,
+  "local_epochs": 1,
+  "optimizer": "adamw",
+  "learning_rate": 0.001,
+  "weight_decay": 0.0001,
+  "gradient_clip_norm": 1.0,
+  "train_mc_samples": 1,
+  "eval_mc_samples": 4,
+  "threshold_selection": "balanced_accuracy"
+}

@@ -11,7 +11,7 @@ uv run --locked python -m compileall -q feduab_ecg tests
 
 ## Automated checks
 
-All 19 tests passed. They cover:
+All 23 tests passed. They cover:
 
 - Group-disjoint splits, exactly-once assignment to clients and train-only scaling.
 - Actual WFDB file reads on generated 360 Hz records, including shared group IDs, expected resampled positions, boundary and label exclusions, file hashing, and missing input errors.
@@ -23,6 +23,7 @@ All 19 tests passed. They cover:
 - The paired recording bootstrap reproduces the overall SVDB error report rates, checks interval bounds on two recordings with unequal beat counts, and handles groups with zero or one contributing recording.
 - The classical reference saves the original 14 features and per-seed run artifacts, reproduces the same manifest on repeat, and detects a different base feature transform.
 - Selective inference preserves tied scores, training-only window and feature fitting is independent of the validation signal, and centered-power noise injection reaches the requested SNR.
+- Dense-Angle statevectors agree with explicit gate matrices both with and without re-uploading. Gaussian circuit and readout parameters receive finite gradients and pass the existing FedUAB fusion. Tests also verify train-only input fitting, checkpoint prediction replay, and the MIT-BIH validation cutoff rule.
 - Analytic Gaussian conflation, agreement with the archived FedUAB server on unequal sample counts, and stability at extreme dispersion values.
 - Gradient flow through posterior means and dispersions, probability averaging, variance decomposition and single-class metric handling.
 - Two end-to-end CPU experiments with identical splits, client schedules, test probabilities and metrics for a fixed seed. The tests also verify validation-only checkpoint selection, posterior parameter updates and payload calculations.
@@ -35,6 +36,8 @@ The v0.4 study used a saved v0.3 baseline and completed the 100-round seed-42 ab
 The matched-sensitivity command also completed on that saved 100-round pair. Both variants reached the same validation sensitivity target, and the report covered all three generated cohorts.
 
 The classical-stage checks used the same generated WFDB inputs and saved models. They completed selective inference, all eight posterior budgets across the three cohorts, all requested preprocessing budgets in the validation search, and two rounds of external evaluation with the selected preprocessing. They also exercised the three independent training cohorts, combined training, the four client-size and participation conditions, and all three generated NSTDB-format traces at 24 and 0 dB on the held-out and external sets. The generated reports verify the workflow. The full-data classical release still requires the real-data extensions described in the [stage guide](CLASSICAL_STAGES.md).
+
+The Q4–L2 synthetic check and the Q6–L4 one-round comparison passed. Q6–L4 used the saved split, training feature transform and first client schedule from the generated WFDB reference. It reloaded all four models for MIT-BIH held-out, SVDB and INCART reporting, including calibration and risk–coverage outputs. These are software validation runs. [Gaussian FedUAB-VQNN](GAUSSIAN_FEDUAB_VQNN.md)
 
 ## Synthetic ECG run
 

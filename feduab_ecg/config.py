@@ -7,7 +7,10 @@ from pathlib import Path
 
 
 METHODS = ("logistic", "random_forest", "mlp", "fedavg", "fedprox", "feduab")
-FEDERATED = frozenset(("fedavg", "fedprox", "feduab"))
+VQNN_METHODS = ("fedavg_vqnn", "feduab_vqnn")
+VQNN_PROFILES = {"q4-l2": (4, 2), "q6-l4": (6, 4)}
+FEDERATED = frozenset(("fedavg", "fedprox", "feduab", *VQNN_METHODS))
+BAYESIAN = frozenset(("feduab", "feduab_vqnn"))
 TABULAR = frozenset(("logistic", "random_forest"))
 
 
@@ -56,6 +59,12 @@ class Config:
     client_partition: str = "balanced"
     record_groups: bool = False
     cohorts: tuple[str, ...] = ("mitdb", "svdb", "incartdb")
+    vqnn_profile: str | None = None
+    vqnn_reupload: bool = True
+    optimizer: str = "sgd"
+    weight_decay: float = 0.0
+    gradient_clip_norm: float | None = None
+    threshold_selection: str = "fixed"
 
     @classmethod
     def load(cls, path: Path) -> "Config":
@@ -115,10 +124,24 @@ class Config:
             raise ValueError("correlation_limit must be greater than zero and at most one.")
         if self.feature_ranking not in ("mutual_information", "pearson") or self.feature_scaling not in ("robust", "standard"):
             raise ValueError("Choose mutual_information or pearson ranking and robust or standard scaling.")
-        if not self.methods or any(method not in METHODS for method in self.methods):
-            raise ValueError(f"methods must select from {', '.join(METHODS)}.")
+        allowed_methods = (*METHODS, *VQNN_METHODS)
+        if not self.methods or any(method not in allowed_methods for method in self.methods):
+            raise ValueError(f"methods must select from {', '.join(allowed_methods)}.")
         if len(set(self.methods)) != len(self.methods):
             raise ValueError("List each experiment method only once.")
+        if self.vqnn_profile is not None and self.vqnn_profile not in VQNN_PROFILES:
+            raise ValueError("vqnn_profile must be q4-l2 or q6-l4.")
+        if set(self.methods) & set(VQNN_METHODS) and self.vqnn_profile is None:
+            raise ValueError("Choose a vqnn_profile for quantum methods.")
+        if type(self.vqnn_reupload) is not bool:
+            raise ValueError("vqnn_reupload must be true or false.")
+        if self.optimizer not in ("sgd", "adamw"):
+            raise ValueError("optimizer must be sgd or adamw.")
+        if (self.gradient_clip_norm is not None and (type(self.gradient_clip_norm) not in (int, float)
+                or not math.isfinite(self.gradient_clip_norm) or self.gradient_clip_norm <= 0)):
+            raise ValueError("gradient_clip_norm must be a positive finite norm.")
+        if self.threshold_selection not in ("fixed", "balanced_accuracy"):
+            raise ValueError("threshold_selection must be fixed or balanced_accuracy.")
         if self.device not in ("cpu", "cuda"):
             raise ValueError("device must be cpu or cuda.")
         if type(self.drop_r_sample) is not bool:
@@ -138,7 +161,7 @@ class Config:
         for name in (
             "validation_fraction", "test_fraction", "pre_seconds", "post_seconds",
             "filter_low_hz", "filter_high_hz", "learning_rate", "prox_mu", "kl_weight",
-            "initial_variance", "variance_reduction",
+            "initial_variance", "variance_reduction", "weight_decay",
         ):
             value = getattr(self, name)
             if type(value) not in (int, float) or not math.isfinite(value) or value < 0:
@@ -155,7 +178,7 @@ class Config:
             raise ValueError("The resampled beat window must exceed the bandpass filter's 27-sample padding.")
         if self.learning_rate <= 0 or self.initial_variance <= 0 or self.variance_reduction < 1:
             raise ValueError("Use positive learning_rate and initial_variance, and variance_reduction >= 1.")
-        if "feduab" in self.methods and self.eval_mc_samples < 2:
+        if BAYESIAN.intersection(self.methods) and self.eval_mc_samples < 2:
             raise ValueError("FedUAB requires at least two evaluation draws to estimate epistemic variance.")
 
     def require_int(self, name: str, minimum: int, maximum: int | None = None) -> None:

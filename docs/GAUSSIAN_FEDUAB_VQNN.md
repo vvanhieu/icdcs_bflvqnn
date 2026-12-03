@@ -1,0 +1,48 @@
+# Gaussian FedUAB-VQNN
+
+Nguyen, Rajasegarar and Pokhrel’s *Quantum Bayesian Neural Network for Uncertainty-Aware ECG Anomaly Detection* motivates the architecture. Dense-Angle Q6–L4 with data re-uploading gave the strongest probabilistic results among the QBNNs in Table 7, with AUROC 0.91, AUPRC 0.90 and Brier score 0.13 on the paper’s experimental subset. Re-uploading raised this configuration’s reported AUPRC from 0.82 to 0.90 and lowered its Brier score from 0.18 to 0.13. The shorter Q4–L2 configuration is useful for a quick workflow test. These are source-paper scores.
+
+## Circuit and matched inputs
+
+The circuit takes two ranked ECG features per qubit through `RY` and `RZ`, with re-uploading at every layer. Each layer includes trainable local `RZ` rotations, a linear chain of `CZ` and trainable `RZZ` gates, and final trainable `RY` rotations. The final rotations allow the diagonal entanglement block to affect the measured populations. The affine logit uses all single-qubit `Z` and pairwise `ZZ` expectations together. They share the same computational-basis measurement setting.
+
+| Profile | Inputs | Variational layers | Trainable circuit angles | Z/ZZ readouts | Gaussian parameters including the head |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `q4-l2` | 8 | 2 | 22 | 10 | 66 |
+| `q6-l4` | 12 | 4 | 68 | 21 | 180 |
+
+The paper’s Table 1 reports 98 circuit parameters for Q6–L4. This implementation assigns two local angles per wire and one `RZZ` angle per adjacent pair per layer, for 68 circuit angles in Q6–L4. The simulator evaluates ideal statevectors with batched PyTorch operations and exact expectations. The code differentiates those operations with PyTorch autograd.
+
+The matched study starts from the saved 14-feature transform and ranked feature pool. The ranking adapts the paper’s 0.50 mutual information, 0.30 ANOVA F and 0.20 variance weighting to those features. It uses binned mutual information, training medians and interquartile ranges, and the bounded mapping `π × tanh(scaled feature)`. Training beats supply all fitted values. `transform.json` records the selected names, ordering, scales and ranking details. Each circuit and its classical control receives the same transformed inputs.
+
+## Federated comparison
+
+| Saved method name | Model and aggregation |
+| --- | --- |
+| `fedavg` | Compact MLP with FedAvg |
+| `fedavg_vqnn` | Dense-Angle circuit with FedAvg |
+| `feduab` | Compact Bayesian MLP with Gaussian FedUAB |
+| `feduab_vqnn` | Gaussian FedUAB-VQNN |
+
+Gaussian FedUAB-VQNN learns means and softplus scales for circuit angles, readout weights and bias. The broadcast posterior initializes each client and supplies its fixed KL prior for the round. The local objective uses Monte Carlo logistic loss plus the weighted Gaussian KL. The server uses the existing sample-count-weighted Gaussian conflation. A predictive draw samples one model for all evaluation beats. Saved probabilities average the sampled sigmoid probabilities and supply aleatoric and epistemic variances, predictive entropy and mutual information.
+
+The matched study applies AdamW at learning rate `0.001`, weight decay `0.0001` and gradient clipping at norm `1.0` to all four methods. It selects checkpoints by MIT-BIH validation AP and then selects a cutoff by balanced accuracy on the 201-point MIT-BIH validation grid from the paper. The cutoff and preprocessing apply to held-out and external predictions. Existing classical configurations retain their own optimizer and cutoff settings.
+
+## Run the first comparison
+
+Use the installed locked environment for a one-round synthetic check of Q4–L2.
+
+```sh
+uv run --locked --python 3.12 python -m feduab_ecg --config configs/vqnn-smoke.json
+```
+
+From the code checkout, set `STUDY` to the saved `results/r-sample-study` directory on your Mac. Run one round of Q6–L4 with one local epoch, one training draw and four evaluation draws. The smoke profile uses the first saved seed and the first round of its recorded client schedule. It preserves the original MIT-BIH observation split and all beats of each participating client.
+
+```sh
+uv run --locked --python 3.12 python -m feduab_ecg.vqnn_study \
+  --study-dir "$STUDY" --profile q6-l4 --smoke
+```
+
+Add `--external` to score the saved SVDB and INCART cohorts. Omit `--smoke` to use the original round, epoch and posterior sample budgets across the study’s five seeds. `--seeds 42` limits the run to the chosen reference seed. Use the one-round timings to estimate the full run cost.
+
+Each run saves `comparison.csv`, `circuit.json`, the input transform, client and split manifests, per-method checkpoints, and prediction, uncertainty and calibration files. The study adds `runs.csv`, `per_seed.csv`, `summary.csv`, `error_detection.csv` and `risk_coverage.csv`. Timing, parameter counts and simulated payload bytes use the same reporting code as the classical benchmark. Statevector evolution counts describe batched simulation work per input and draw.

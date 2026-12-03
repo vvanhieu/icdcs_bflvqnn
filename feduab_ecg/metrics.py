@@ -18,6 +18,23 @@ def entropy(probability: np.ndarray) -> np.ndarray:
     return -xlogy(probability, probability) - xlogy(1 - probability, 1 - probability)
 
 
+def balanced_accuracy_threshold(labels: np.ndarray, probabilities: np.ndarray) -> float:
+    """Select a validation cutoff on the QBNN paper's 201-point grid."""
+    n_positive = int(labels.sum())
+    n_negative = len(labels) - n_positive
+    if not n_positive or not n_negative:
+        return 0.5
+    grid = np.linspace(0, 1, 201)
+    order = np.argsort(probabilities)
+    below = np.searchsorted(probabilities[order], grid, side="left")
+    false_negative = np.r_[0, np.cumsum(labels[order])][below]
+    true_negative = below - false_negative
+    scores = (1 - false_negative / n_positive + true_negative / n_negative) / 2
+    best = np.flatnonzero(scores == scores.max())
+    # Prefer the cutoff nearest 0.5 when multiple grid points give the same score.
+    return float(grid[best[np.argmin(np.abs(best - 100))]])
+
+
 def posterior_prediction(draws: Iterable[np.ndarray]) -> Prediction:
     # Welford's online variance keeps memory proportional to observations, independent of draw count.
     count = 0

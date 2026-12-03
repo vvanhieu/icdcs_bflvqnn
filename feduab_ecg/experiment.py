@@ -18,7 +18,7 @@ import joblib
 import numpy as np
 import torch
 
-from .config import Config, FEDERATED, TABULAR
+from .config import BAYESIAN, Config, FEDERATED, TABULAR, VQNN_METHODS, VQNN_PROFILES
 from .data import Observations, prepare, sha256_file
 from .metrics import Prediction, score
 from .training import derive_seed, fit_neural, fit_tabular, predict_model
@@ -132,7 +132,7 @@ def save_evaluation(
     metrics, bins = score(labels, prediction, config.calibration_bins, threshold)
     write_csv(output / "predictions.csv", (
         {
-            **row, "positive_probability": float(probability), "predicted_label": int(probability >= threshold),
+            **row, "positive_probability": float(probability), "predicted_label": int(float(probability) >= threshold),
             **({name: float(values[index]) for name, values in prediction.uncertainty.items()}
                if prediction.uncertainty is not None else {}),
         }
@@ -142,14 +142,14 @@ def save_evaluation(
     return metrics
 
 
-def run(config: Config, output: Path) -> Path:
+def run(config: Config, output: Path, *, reference: dict | None = None) -> Path:
     config.validate()
     device = setup_device(config)
     run_dir = create_run_directory(output / config.dataset)
     print(f"Run directory {run_dir}", flush=True)
     write_json(run_dir / "status.json", {"state": "running"})
     try:
-        execute(config, device, run_dir)
+        execute(config, device, run_dir, reference=reference)
     except (Exception, KeyboardInterrupt) as error:
         write_json(run_dir / "status.json", {"state": "failed", "error": str(error)})
         raise
@@ -157,7 +157,7 @@ def run(config: Config, output: Path) -> Path:
     return run_dir
 
 
-def execute(config: Config, device: torch.device, run_dir: Path) -> None:
+def execute(config: Config, device: torch.device, run_dir: Path, *, reference: dict | None = None) -> None:
     start = perf_counter()
     resolved = asdict(config)
     for name in ("data_dir", "groups_csv"):
@@ -166,14 +166,43 @@ def execute(config: Config, device: torch.device, run_dir: Path) -> None:
     write_json(run_dir / "config.json", resolved)
     write_json(run_dir / "environment.json", environment(device))
     print(f"Preparing {config.dataset} ECG features...", flush=True)
-    observations = prepare(config)
+    transform = None
+    if reference is not None:
+        from .reference import pinned_json
+
+        transform = pinned_json(reference["transform"])
+        pinned_clients = pinned_json(reference["runs"][str(config.seed)]["clients"])
+    observations = prepare(config, transform)
     n_clients = len(observations.clients)
     num_participants = min(n_clients, config.clients_per_round)
     federated = any(method in FEDERATED for method in config.methods)
-    rng = np.random.default_rng(derive_seed(config.seed, 96))
-    schedule = [rng.choice(n_clients, size=num_participants, replace=False).tolist()
-                for _ in range(config.rounds)] if federated else []
+    if reference is not None:
+        schedule = pinned_clients["schedule"][:config.rounds]
+        if len(schedule) != config.rounds or any(
+            len(set(clients)) != num_participants or len(clients) != num_participants
+            or not set(clients) <= set(range(n_clients)) for clients in schedule
+        ):
+            raise ValueError("The requested federated budget differs from the saved client schedule.")
+        expected = pinned_json(reference["datasets"]["mitdb"]["manifest"])["inventory"]
+        if observations.manifest["inventory"] != expected:
+            raise ValueError("The prepared MIT-BIH recordings differ from the saved reference.")
+    else:
+        rng = np.random.default_rng(derive_seed(config.seed, 96))
+        schedule = [rng.choice(n_clients, size=num_participants, replace=False).tolist()
+                    for _ in range(config.rounds)] if federated else []
     save_data_manifests(run_dir, observations, schedule)
+    if reference is not None:
+        if sha256_file(run_dir / "observation_splits.csv") != reference["observation_splits"]["sha256"]:
+            raise ValueError("The beat split or client membership differs from the saved reference.")
+    if config.vqnn_profile is not None:
+        qubits, layers = VQNN_PROFILES[config.vqnn_profile]
+        print(f"{config.vqnn_profile} using {observations.features.shape[1]} shared Dense-Angle inputs", flush=True)
+        write_json(run_dir / "circuit.json", {
+            "backend": "torch_statevector", "qubits": qubits, "layers": layers,
+            "reupload": config.vqnn_reupload, "entanglement": "nearest-neighbor CZ and trainable RZZ",
+            "quantum_parameters": layers * (3 * qubits - 1),
+            "z_zz_observables": qubits * (qubits + 1) // 2, "shots": None,
+        })
     features = torch.from_numpy(observations.features).to(device)
     labels = torch.as_tensor(observations.labels, dtype=torch.float32, device=device)
     test = observations.splits["test"]
@@ -209,6 +238,17 @@ def execute(config: Config, device: torch.device, run_dir: Path) -> None:
             "trainable_parameters": fitted.trainable_parameters,
             "parameter_payload_bytes": sum(row.get("parameter_payload_bytes", 0) for row in fitted.history),
         }
+        if config.vqnn_profile is not None:
+            quantum = method in VQNN_METHODS
+            train_draws = config.train_mc_samples if method in BAYESIAN else 1
+            eval_draws = config.eval_mc_samples if method in BAYESIAN else 1
+            resources.update({
+                "training_statevector_evolutions": (
+                    sum(row["training_observations"] for row in fitted.history) * config.local_epochs * train_draws
+                    if quantum else None
+                ),
+                "test_statevector_evolutions": len(test) * eval_draws if quantum else None,
+            })
         write_json(method_dir / "metrics.json", {
             "method": method, "best_step": fitted.best_step, "validation": fitted.validation,
             "test": metrics, "resources": resources,
