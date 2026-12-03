@@ -75,3 +75,28 @@ uv run --locked --python 3.12 python -m feduab_ecg.vqnn_study \
 ```
 
 Open `validation_curve.csv` under `vqnn/q6-l4/matched-validation/` and compare AP at the same cumulative number of training beats. The optimizer step totals reflect the final partial minibatches on individual clients. The FedAvg steps start from the round's shared model on each client, while the pooled optimizer updates one model sequentially. The `per_seed.csv` file gives both training and validation AP for each selected checkpoint.
+
+## Diagnose and tune on MIT-BIH validation
+
+The diagnostic runner verifies the circuit and gradients, tests learning on two fixed 64-example subsets, and compares a small set of centralized learning rates at equal epoch budgets. It then compares the original angle map with half-range tanh and a linear map clipped at the 95th percentile of absolute training-scaled values. All maps reuse the same ranked feature columns. A multi-epoch run also tests whether retaining AdamW state improves the selected centralized setting. The original study creates a fresh AdamW optimizer at each epoch.
+
+```sh
+uv run --locked --python 3.12 python -m feduab_ecg.vqnn_diagnostics \
+  --study-dir "$STUDY" --seed 42 --epochs 1 --rounds 3 \
+  --training-draws 1 2 --evaluation-draws 10
+```
+
+The Gaussian centralized control keeps an initial Gaussian prior fixed for the run. In FedUAB each local update uses the broadcast posterior as that round's prior. The optimizer and minibatch order are matched in the one-client identity check. The two-client diagnostic scores both local and aggregated checkpoints on the same validation probe. The ten-client pilot replays the saved participation schedule and fits both quantum models and their classical controls.
+
+Use `--prediction-run` once per saved validation-only training directory to recompute AP, AUROC, NLL, Brier and ECE without retraining. Add `--replay-predictions` to replay saved checkpoints. Use `--stage verify` for the audit and circuit checks or `--stage central` for the pooled experiments. A standalone run accepts `--config configs/mitdb.json --data-dir "$MITDB"`.
+
+The timestamped diagnostic directory contains `summary.md`, scores, optimizer traces, recorded split and client assignments, checkpoints, and PNG and PDF figures. Per-epoch Bayesian training plots use up to 2,048 fixed training beats. The selected checkpoint metrics score the full training split. The posterior sampling report varies evaluation draws on the selected centralized Gaussian checkpoint and records AP, calibration and uncertainty on MIT-BIH validation.
+
+After selecting a setting, set `DIAGNOSTIC` to the completed run directory and confirm the fixed federated settings with a different training seed.
+
+```sh
+uv run --locked --python 3.12 python -m feduab_ecg.vqnn_diagnostics \
+  --study-dir "$STUDY" --seed 43 --stage confirm --selection "$DIAGNOSTIC"
+```
+
+`paired_seed_differences.csv` gives the selection-seed and confirmation-seed changes along with their paired mean and sample standard deviation.

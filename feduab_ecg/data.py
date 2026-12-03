@@ -561,8 +561,12 @@ def prepare(config: Config, transform: dict | None = None) -> Observations:
         names = list(transform["feature_names"])
         angle_transform = transform.get("dense_angle")
         if angle_transform is None:
-            angle_transform = fit_angles(features[training], beat_table.labels[training], names, config.vqnn_profile)
+            angle_transform = fit_angles(
+                features[training], beat_table.labels[training], names, config.vqnn_profile, config.vqnn_angle_mapping,
+            )
             transform = {**transform, "dense_angle": angle_transform}
+        if angle_transform.get("angle_mapping", "pi_times_tanh") != config.vqnn_angle_mapping:
+            raise ValueError("The saved Dense-Angle mapping differs from the configured mapping.")
         features = apply_angles(features, names, angle_transform, config.vqnn_profile)
     return Observations(features, beat_table.labels, beat_table.rows,
                         beat_table.manifest, splits, clients, transform)

@@ -38,6 +38,15 @@ class MethodTests(unittest.TestCase):
         self.assertTrue(torch.isfinite(fused["bias_rho"]).all())
         torch.testing.assert_close(standard_deviation(fused["bias_rho"]), standard_deviation(state["bias_rho"]))
 
+    def test_single_client_round_preserves_raw_posterior_parameters(self):
+        state = {
+            "bias_mu": torch.tensor([3.0, -5.0]),
+            "bias_rho": torch.tensor([-1000.0, -2.0]),
+        }
+        fused = aggregate([state], [7], bayesian=True)
+        for key, parameter in state.items():
+            torch.testing.assert_close(fused[key], parameter, rtol=0, atol=0)
+
     def test_bayesian_objective_trains_mean_and_dispersion(self):
         torch.manual_seed(7)
         deterministic = deterministic_mlp(3, (4, 2))

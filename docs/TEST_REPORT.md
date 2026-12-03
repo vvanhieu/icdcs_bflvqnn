@@ -11,7 +11,7 @@ uv run --locked python -m compileall -q feduab_ecg tests
 
 ## Automated checks
 
-All 25 tests passed. They cover:
+All 31 tests passed. They cover:
 
 - Group-disjoint splits, exactly-once assignment to clients and train-only scaling.
 - Actual WFDB file reads on generated 360 Hz records, including shared group IDs, expected resampled positions, boundary and label exclusions, file hashing, and missing input errors.
@@ -26,6 +26,10 @@ All 25 tests passed. They cover:
 - Dense-Angle statevectors agree with explicit gate matrices both with and without re-uploading. Gaussian circuit and readout parameters receive finite gradients and pass the existing FedUAB fusion. Tests also verify train-only input fitting, checkpoint prediction replay, and the MIT-BIH validation cutoff rule.
 - Validation-only VQNN runs save validation predictions and per-round histories for the selected model.
 - Centralized pilots train both models on the pooled training split, save training AP for each selected checkpoint, and report zero federated payload bytes.
+- Both implemented circuit sizes agree with independent gate matrices, including with re-uploading enabled. Double-precision finite differences verify every circuit and readout parameter, and gradient checks compare batched and individual execution.
+- Alternate angle maps preserve the fitted training feature ordering and replay exactly. The saved-prediction audit recomputes metrics and rejects a permuted validation prediction file.
+- Centralized Gaussian VQNN training updates the posterior means and dispersions. Optional tracing reproduces the same selected model state and validation metrics exactly.
+- One-client deterministic and Gaussian rounds reproduce a matched direct local update. The regression at the standard-deviation floor verifies exact preservation of the raw posterior parameters.
 - Analytic Gaussian conflation, agreement with the archived FedUAB server on unequal sample counts, and stability at extreme dispersion values.
 - Gradient flow through posterior means and dispersions, probability averaging, variance decomposition and single-class metric handling.
 - Two end-to-end CPU experiments with identical splits, client schedules, test probabilities and metrics for a fixed seed. The tests also verify validation-only checkpoint selection, posterior parameter updates and payload calculations.
@@ -46,6 +50,8 @@ The five-round validation-only pilot reproduced the first-round AP for all four 
 The three-epoch pooled pilot completed on the generated WFDB reference. It reproduced the five-round pilot’s observation split and Dense-Angle transform and saved both models’ training and validation scores with six learning-curve rows. [Pooled pilot command](GAUSSIAN_FEDUAB_VQNN.md#run-the-first-comparison)
 
 The matched-pass Q6–L4 pilot processed 1,201 generated training beats per method per pass and verified optimizer step counts for pooled and client batches. The pooled predictions matched the prior pilot, and the original five-round test reproduced its saved schedule and scores. [Matched-pass command](GAUSSIAN_FEDUAB_VQNN.md#compare-equal-passes-through-the-training-data)
+
+The complete diagnostic command ran on the frozen generated WFDB reference. The original and half-angle variants ran through the regular matched-pass entry point. On real MIT-BIH recordings from a pinned mirror, the validation audit reproduced the supplied scores, the diagnostic saved 22 checkpoints and 13 figures in both PNG and PDF, and a second training seed completed the paired confirmation. [MIT-BIH findings](VQNN_DIAGNOSTIC_FINDINGS.md)
 
 ## Synthetic ECG run
 

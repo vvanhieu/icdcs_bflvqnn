@@ -42,7 +42,7 @@ class DenseAngleCircuit(nn.Module):
             )
         return state
 
-    def forward(self, features: torch.Tensor, rotations: torch.Tensor, couplings: torch.Tensor) -> torch.Tensor:
+    def statevector(self, features: torch.Tensor, rotations: torch.Tensor, couplings: torch.Tensor) -> torch.Tensor:
         if features.ndim != 2 or features.shape[1] != 2 * self.qubits:
             raise ValueError(f"Dense-Angle Q{self.qubits} needs {2 * self.qubits} inputs per beat.")
         state = self.initial.expand(len(features), -1)
@@ -57,6 +57,10 @@ class DenseAngleCircuit(nn.Module):
             state = state * self.cz * torch.polar(torch.ones_like(phase), -0.5 * phase)
             # End with a mixing gate so the last diagonal block can affect Z/ZZ.
             state = self.rotate_y(state, rotations[layer, :, 1])
+        return state
+
+    def forward(self, features: torch.Tensor, rotations: torch.Tensor, couplings: torch.Tensor) -> torch.Tensor:
+        state = self.statevector(features, rotations, couplings)
         return (state.real.square() + state.imag.square()) @ self.observables
 
 

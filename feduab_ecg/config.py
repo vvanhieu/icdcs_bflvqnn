@@ -7,10 +7,11 @@ from pathlib import Path
 
 
 METHODS = ("logistic", "random_forest", "mlp", "fedavg", "fedprox", "feduab")
-VQNN_METHODS = ("vqnn", "fedavg_vqnn", "feduab_vqnn")
+VQNN_METHODS = ("vqnn", "gaussian_vqnn", "fedavg_vqnn", "feduab_vqnn")
 VQNN_PROFILES = {"q4-l2": (4, 2), "q6-l4": (6, 4)}
+ANGLE_MAPPINGS = ("pi_times_tanh", "half_pi_times_tanh", "clipped_linear")
 FEDERATED = frozenset(("fedavg", "fedprox", "feduab", "fedavg_vqnn", "feduab_vqnn"))
-BAYESIAN = frozenset(("feduab", "feduab_vqnn"))
+BAYESIAN = frozenset(("feduab", "gaussian_vqnn", "feduab_vqnn"))
 TABULAR = frozenset(("logistic", "random_forest"))
 
 
@@ -61,7 +62,9 @@ class Config:
     cohorts: tuple[str, ...] = ("mitdb", "svdb", "incartdb")
     vqnn_profile: str | None = None
     vqnn_reupload: bool = True
+    vqnn_angle_mapping: str = "pi_times_tanh"
     optimizer: str = "sgd"
+    persist_central_optimizer: bool = False
     weight_decay: float = 0.0
     gradient_clip_norm: float | None = None
     threshold_selection: str = "fixed"
@@ -135,8 +138,12 @@ class Config:
             raise ValueError("Choose a vqnn_profile for quantum methods.")
         if type(self.vqnn_reupload) is not bool:
             raise ValueError("vqnn_reupload must be true or false.")
+        if self.vqnn_angle_mapping not in ANGLE_MAPPINGS:
+            raise ValueError(f"vqnn_angle_mapping must be one of {', '.join(ANGLE_MAPPINGS)}.")
         if self.optimizer not in ("sgd", "adamw"):
             raise ValueError("optimizer must be sgd or adamw.")
+        if type(self.persist_central_optimizer) is not bool:
+            raise ValueError("persist_central_optimizer must be true or false.")
         if (self.gradient_clip_norm is not None and (type(self.gradient_clip_norm) not in (int, float)
                 or not math.isfinite(self.gradient_clip_norm) or self.gradient_clip_norm <= 0)):
             raise ValueError("gradient_clip_norm must be a positive finite norm.")

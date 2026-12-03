@@ -7,7 +7,7 @@ from dataclasses import replace
 from pathlib import Path
 from statistics import mean, stdev
 
-from .config import BAYESIAN, Config, VQNN_PROFILES
+from .config import ANGLE_MAPPINGS, BAYESIAN, Config, VQNN_PROFILES
 from .data import EXTERNAL_DATASETS
 from .experiment import COMPARISON_METRICS, create_run_directory, run, write_csv, write_json
 from .external import validate_saved_run
@@ -40,7 +40,7 @@ def save_scores(output: Path, rows: list[dict]) -> None:
 def run_study(study_dir: Path, profile: str, requested_seeds: list[int] | None, smoke: bool,
               external: bool, output_root: Path | None, *, rounds: int | None = None,
               validation_only: bool = False, central_epochs: int | None = None,
-              matched_passes: int | None = None) -> Path:
+              matched_passes: int | None = None, angle_mapping: str = "pi_times_tanh") -> Path:
     if rounds is not None and rounds < 1:
         raise ValueError("Choose at least one federated round.")
     if central_epochs is not None and (central_epochs < 1 or rounds is not None):
@@ -82,7 +82,7 @@ def run_study(study_dir: Path, profile: str, requested_seeds: list[int] | None, 
     write_json(output / "protocol.json", {
         "profile": profile, "methods": list(methods), "training_seeds": seeds, "smoke": smoke,
         "evaluation_split": evaluation_split, "rounds_override": rounds, "central_epochs_override": central_epochs,
-        "matched_passes": matched_passes,
+        "matched_passes": matched_passes, "angle_mapping": angle_mapping,
         "external": list(paths) if external else [],
         "checkpoint_selection": "MIT-BIH validation average precision",
         "threshold_selection": "MIT-BIH validation balanced accuracy on a 201-point grid",
@@ -93,7 +93,7 @@ def run_study(study_dir: Path, profile: str, requested_seeds: list[int] | None, 
         archived = archived_configs[seed]
         config = replace(
             archived, data_dir=reference["datasets"]["mitdb"]["data_dir"], methods=methods,
-            vqnn_profile=profile, vqnn_reupload=True, optimizer="adamw", learning_rate=0.001,
+            vqnn_profile=profile, vqnn_reupload=True, vqnn_angle_mapping=angle_mapping, optimizer="adamw", learning_rate=0.001,
             weight_decay=0.0001, gradient_clip_norm=1.0, threshold_selection="balanced_accuracy",
         )
         if smoke:
@@ -160,6 +160,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--study-dir", type=Path, required=True)
     parser.add_argument("--profile", choices=VQNN_PROFILES, default="q6-l4")
+    parser.add_argument("--angle-mapping", choices=ANGLE_MAPPINGS, default="pi_times_tanh")
     parser.add_argument("--seeds", type=int, nargs="+")
     parser.add_argument("--smoke", action="store_true", help="Use a short budget on the saved MIT-BIH split.")
     budget = parser.add_mutually_exclusive_group()
@@ -176,7 +177,7 @@ def main() -> None:
         output = run_study(args.study_dir.resolve(), args.profile, args.seeds, args.smoke,
                            args.external, args.output_dir.resolve() if args.output_dir else None,
                            rounds=args.rounds, validation_only=args.validation_only, central_epochs=args.central_epochs,
-                           matched_passes=args.matched_passes)
+                           matched_passes=args.matched_passes, angle_mapping=args.angle_mapping)
     except (OSError, ValueError, KeyError) as error:
         parser.exit(2, f"VQNN study failed. {error}\n")
     print(f"VQNN comparison saved to {output / 'summary.csv'}")

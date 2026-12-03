@@ -57,8 +57,8 @@ class BayesianLinear(nn.Module):
 class GaussianModel(nn.Module):
     """Shared KL for diagonal Gaussian models stored as mean and softplus-scale pairs."""
 
-    def kl_divergence(self, prior: dict[str, torch.Tensor]) -> torch.Tensor:
-        terms = []
+    def kl_components(self, prior: dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:
+        terms = {}
         parameters = dict(self.named_parameters())
         for name, rho in parameters.items():
             if not name.endswith("_rho"):
@@ -67,8 +67,11 @@ class GaussianModel(nn.Module):
             sigma, prior_sigma = standard_deviation(rho), standard_deviation(prior[name])
             log_ratio = sigma.log() - prior_sigma.log()
             mean_difference = (parameters[mu_name] - prior[mu_name]) / prior_sigma
-            terms.append((0.5 * (torch.expm1(2 * log_ratio) + mean_difference.square()) - log_ratio).sum())
-        return torch.stack(terms).sum()
+            terms[name] = (0.5 * (torch.expm1(2 * log_ratio) + mean_difference.square()) - log_ratio).sum()
+        return terms
+
+    def kl_divergence(self, prior: dict[str, torch.Tensor]) -> torch.Tensor:
+        return torch.stack(tuple(self.kl_components(prior).values())).sum()
 
 
 class BayesianMLP(GaussianModel):
@@ -111,6 +114,9 @@ def aggregate(states: list[dict[str, torch.Tensor]], counts: list[int], bayesian
     if not states or len(states) != len(counts) or any(count <= 0 for count in counts):
         raise ValueError("Aggregation requires one positive sample count per client model.")
     first = states[0]
+    if len(states) == 1:
+        # Conflation at weight one is the identity, including the raw rho parameter.
+        return {name: value.clone() for name, value in first.items()}
     weights = torch.tensor(counts, dtype=torch.float64, device=next(iter(first.values())).device)
     weights /= weights.sum()
     if not bayesian:
