@@ -1,5 +1,6 @@
 from contextlib import redirect_stdout
 import io
+from math import ceil
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -16,6 +17,7 @@ from feduab_ecg.reference import check_run, freeze, REFERENCE_FILE
 from feduab_ecg.study import main, METRICS
 from feduab_ecg.svdb_bootstrap import bootstrap, summarize as summarize_bootstrap
 from feduab_ecg.svdb_errors import audit as audit_svdb_errors
+from feduab_ecg.vqnn_study import run_study as run_vqnn_study
 from test_external import read_csv, read_json, write_recordings
 
 
@@ -85,6 +87,31 @@ class StudyTests(unittest.TestCase):
             self.assertEqual(check_run(frozen, before["43"], before_external["43"]), 43)
             with self.assertRaisesRegex(ValueError, "14-feature training transform differs"):
                 check_run(frozen, after["43"], after_external["43"])
+
+            pilot = run_vqnn_study(output, "q4-l2", [42], False, False, None, matched_passes=2)
+            pooled_comparison = Path(read_csv(pilot / "runs.csv")[0]["training_run"])
+            self.assertEqual(sha256_file(pooled_comparison / "observation_splits.csv"),
+                             frozen["observation_splits"]["sha256"])
+            clients = read_json(pooled_comparison / "clients.json")
+            self.assertEqual(clients["clients"], read_json(before["42"] / "clients.json")["clients"])
+            self.assertEqual(clients["schedule"], [[0, 1, 2, 3], [0, 1, 2, 3]])
+            self.assertEqual(read_json(pooled_comparison / "status.json")["evaluation_split"], "validation")
+            train_count = read_json(pooled_comparison / "splits.json")["train"]["observations"]
+            batch_size = read_json(pooled_comparison / "config.json")["batch_size"]
+            expected_updates = {
+                "vqnn": ceil(train_count / batch_size),
+                "fedavg_vqnn": sum(ceil(client["observations"] / batch_size) for client in clients["clients"]),
+            }
+            curve = read_csv(pilot / "validation_curve.csv")
+            self.assertEqual(len(curve), 4)
+            for row in curve:
+                self.assertEqual(int(row["training_observations"]), train_count)
+                self.assertEqual(int(row["optimizer_steps"]), expected_updates[row["method"]])
+                self.assertEqual(int(row["cumulative_training_observations"]), train_count * int(row["step"]))
+                self.assertEqual(int(row["cumulative_optimizer_steps"]), expected_updates[row["method"]] * int(row["step"]))
+            for row in read_csv(pilot / "per_seed.csv"):
+                self.assertTrue(row["train_average_precision"])
+                self.assertNotIn("test", read_json(pooled_comparison / row["method"] / "metrics.json"))
 
             feduab_delta = next(row for row in read_csv(output / "ablation/paired_differences.csv")
                                 if (row["dataset"], row["method"], row["metric"]) == (

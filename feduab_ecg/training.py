@@ -67,6 +67,7 @@ def update_model(
     model.train()
     total = torch.zeros(2, device=features.device, dtype=torch.float64)
     bayesian = isinstance(model, GaussianModel)
+    optimizer_steps = 0
     for _ in range(epochs):
         order = rows[torch.randperm(len(rows), generator=shuffle).to(features.device)]
         for batch in order.split(config.batch_size):
@@ -89,11 +90,12 @@ def update_model(
             if config.gradient_clip_norm is not None:
                 nn.utils.clip_grad_norm_(model.parameters(), config.gradient_clip_norm, error_if_nonfinite=True)
             optimizer.step()
+            optimizer_steps += 1
             total += torch.stack((nll.detach(), regularizer.detach())).double() * len(batch)
     loss = (total / (epochs * len(rows))).tolist()
     if not np.isfinite(loss).all() or any(not parameter.isfinite().all() for parameter in model.parameters()):
         raise ValueError("Training produced a nonfinite loss or parameter. Check data, learning rate, and KL weight.")
-    return {"train_nll": loss[0], "train_regularizer": loss[1]}
+    return {"train_nll": loss[0], "train_regularizer": loss[1], "optimizer_steps": optimizer_steps}
 
 
 @torch.no_grad()
@@ -186,6 +188,7 @@ def fit_neural(
                 **{key: float(np.average([loss[key] for loss in local_metrics], weights=counts))
                    for key in ("train_nll", "train_regularizer")},
                 "participating_clients": len(chosen), "training_observations": sum(counts),
+                "optimizer_steps": sum(loss["optimizer_steps"] for loss in local_metrics),
                 "aggregation_seconds": perf_counter() - aggregation_start,
                 "parameter_payload_bytes": 2 * payload * len(chosen),
             }
@@ -193,6 +196,7 @@ def fit_neural(
             round_details = update_model(
                 model, features, labels, train, config, 1, derive_seed(config.seed, step),
             )
+            round_details["training_observations"] = len(train)
         training_seconds = perf_counter() - start
         validation_start = perf_counter()
         predictions = predict_torch(model, valid_features, config, selection_seed)

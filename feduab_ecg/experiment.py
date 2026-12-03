@@ -2,7 +2,7 @@
 
 from collections import Counter
 from collections.abc import Iterable
-from dataclasses import asdict
+from dataclasses import asdict, replace
 import csv
 from datetime import datetime, timezone
 from importlib.metadata import version
@@ -142,7 +142,10 @@ def save_evaluation(
     return metrics
 
 
-def run(config: Config, output: Path, *, reference: dict | None = None, evaluation_split: str = "test") -> Path:
+def run(config: Config, output: Path, *, reference: dict | None = None, evaluation_split: str = "test",
+        full_participation: bool = False) -> Path:
+    if full_participation:
+        config = replace(config, clients_per_round=config.clients)
     config.validate()
     if evaluation_split not in ("test", "validation"):
         raise ValueError("Choose the validation or test split for saved predictions.")
@@ -152,7 +155,8 @@ def run(config: Config, output: Path, *, reference: dict | None = None, evaluati
     scope = {"evaluation_split": evaluation_split} if evaluation_split == "validation" else {}
     write_json(run_dir / "status.json", {"state": "running", **scope})
     try:
-        execute(config, device, run_dir, reference=reference, evaluation_split=evaluation_split)
+        execute(config, device, run_dir, reference=reference, evaluation_split=evaluation_split,
+                full_participation=full_participation)
     except (Exception, KeyboardInterrupt) as error:
         write_json(run_dir / "status.json", {"state": "failed", "error": str(error), **scope})
         raise
@@ -161,7 +165,7 @@ def run(config: Config, output: Path, *, reference: dict | None = None, evaluati
 
 
 def execute(config: Config, device: torch.device, run_dir: Path, *, reference: dict | None = None,
-            evaluation_split: str = "test") -> None:
+            evaluation_split: str = "test", full_participation: bool = False) -> None:
     start = perf_counter()
     resolved = asdict(config)
     for name in ("data_dir", "groups_csv"):
@@ -180,20 +184,23 @@ def execute(config: Config, device: torch.device, run_dir: Path, *, reference: d
     n_clients = len(observations.clients)
     num_participants = min(n_clients, config.clients_per_round)
     federated = any(method in FEDERATED for method in config.methods)
-    if reference is not None:
+    if full_participation and federated:
+        schedule = [list(range(n_clients)) for _ in range(config.rounds)]
+    elif reference is not None:
         schedule = pinned_clients["schedule"][:config.rounds] if federated else []
         if federated and (len(schedule) != config.rounds or any(
             len(set(clients)) != num_participants or len(clients) != num_participants
             or not set(clients) <= set(range(n_clients)) for clients in schedule
         )):
             raise ValueError("The requested federated budget differs from the saved client schedule.")
-        expected = pinned_json(reference["datasets"]["mitdb"]["manifest"])["inventory"]
-        if observations.manifest["inventory"] != expected:
-            raise ValueError("The prepared MIT-BIH recordings differ from the saved reference.")
     else:
         rng = np.random.default_rng(derive_seed(config.seed, 96))
         schedule = [rng.choice(n_clients, size=num_participants, replace=False).tolist()
                     for _ in range(config.rounds)] if federated else []
+    if reference is not None:
+        expected = pinned_json(reference["datasets"]["mitdb"]["manifest"])["inventory"]
+        if observations.manifest["inventory"] != expected:
+            raise ValueError("The prepared MIT-BIH recordings differ from the saved reference.")
     save_data_manifests(run_dir, observations, schedule)
     if reference is not None:
         if sha256_file(run_dir / "observation_splits.csv") != reference["observation_splits"]["sha256"]:
@@ -211,7 +218,9 @@ def execute(config: Config, device: torch.device, run_dir: Path, *, reference: d
     labels = torch.as_tensor(observations.labels, dtype=torch.float32, device=device)
     train = observations.splits["train"]
     evaluated = observations.splits[evaluation_split]
-    pooled_diagnostic = config.vqnn_profile is not None and evaluation_split == "validation" and not federated
+    training_diagnostic = (
+        config.vqnn_profile is not None and evaluation_split == "validation" and (full_participation or not federated)
+    )
     evaluation_seed = derive_seed(config.seed, 32 if evaluation_split == "validation" else 64)
     preprocessing_seconds = perf_counter() - start
     summary, by_cohort = [], []
@@ -257,7 +266,7 @@ def execute(config: Config, device: torch.device, run_dir: Path, *, reference: d
         scores = {"validation": fitted.validation}
         scores[evaluation_split] = metrics
         train_summary = {}
-        if pooled_diagnostic:
+        if training_diagnostic:
             started = perf_counter()
             train_prediction = predict_model(fitted.model, observations.features[train], config, device, evaluation_seed)
             train_metrics, _ = score(observations.labels[train], train_prediction, config.calibration_bins,
@@ -285,7 +294,7 @@ def execute(config: Config, device: torch.device, run_dir: Path, *, reference: d
                 by_cohort.append({"dataset": cohort, "method": method, "observations": int(subset.sum()),
                                   **{key: cohort_metrics[key] for key in COMPARISON_METRICS}})
         result = f"  validation AP {fitted.validation['average_precision']:.4f}"
-        if pooled_diagnostic:
+        if training_diagnostic:
             result += f" | training AP {scores['train']['average_precision']:.4f}"
         if evaluation_split == "test":
             result += f" | test AP {metrics['average_precision']:.4f}"

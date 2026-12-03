@@ -64,3 +64,14 @@ The deterministic Q6–L4 circuit and the compact MLP each train for three epoch
 Use `--external` with the first study command to score the saved SVDB and INCART cohorts. Omit `--smoke` from that command to use the original round, epoch and posterior sample budgets across the study’s five seeds. `--seeds 42` limits the run to the chosen reference seed. Use the short-run timings to estimate the full run cost.
 
 Each run saves `comparison.csv`, `circuit.json`, the input transform, client and split manifests, per-method checkpoints, and prediction, uncertainty and calibration files. The study adds `runs.csv`, `per_seed.csv`, `summary.csv`, `error_detection.csv` and `risk_coverage.csv`. Timing, parameter counts and simulated payload bytes use the same reporting code as the classical benchmark. Statevector evolution counts describe batched simulation work per input and draw.
+
+## Compare equal passes through the training data
+
+The validation-only pilot compares the deterministic pooled circuit with the same circuit trained by FedAvg using all saved training clients. One pooled epoch and one full-participation round each process every training beat once. The inputs, initial weights, batch size and AdamW settings match. Each client trains for one local epoch before the server averages parameters.
+
+```sh
+uv run --locked --python 3.12 python -m feduab_ecg.vqnn_study \
+  --study-dir "$STUDY" --profile q6-l4 --seeds 42 --matched-passes 3
+```
+
+Open `validation_curve.csv` under `vqnn/q6-l4/matched-validation/` and compare AP at the same cumulative number of training beats. The optimizer step totals reflect the final partial minibatches on individual clients. The FedAvg steps start from the round's shared model on each client, while the pooled optimizer updates one model sequentially. The `per_seed.csv` file gives both training and validation AP for each selected checkpoint.

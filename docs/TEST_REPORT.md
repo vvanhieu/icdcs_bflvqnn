@@ -45,6 +45,8 @@ The five-round validation-only pilot reproduced the first-round AP for all four 
 
 The three-epoch pooled pilot completed on the generated WFDB reference. It reproduced the five-round pilot’s observation split and Dense-Angle transform and saved both models’ training and validation scores with six learning-curve rows. [Pooled pilot command](GAUSSIAN_FEDUAB_VQNN.md#run-the-first-comparison)
 
+The matched-pass Q6–L4 pilot processed 1,201 generated training beats per method per pass and verified optimizer step counts for pooled and client batches. The pooled predictions matched the prior pilot, and the original five-round test reproduced its saved schedule and scores. [Matched-pass command](GAUSSIAN_FEDUAB_VQNN.md#compare-equal-passes-through-the-training-data)
+
 ## Synthetic ECG run
 
 The run processed 478 eligible beats from 14 generated recordings in 13 groups. The train, validation and test splits contained 341, 62 and 75 beats. Four training clients shared the same schedule across two federated rounds.
