@@ -99,6 +99,15 @@ uv run --locked --python 3.12 python -m feduab_ecg.vqnn_kl_study \
 
 Read `kl-study/<run-id>/comparison.csv` for AP, NLL and calibration at the validation-selected checkpoints. The reference calibration metrics are available when its saved checkpoint falls within the round budget. `validation_curve.csv` includes the weighted KL contribution to the local objective and the per-round training and validation metrics. A lower KL weight gives the client data term more influence. The outcome depends on how that change affects local adaptation and client drift.
 
+To confirm the improvement, set `KL_STUDY` to the completed KL comparison directory. The command takes the AP-selected KL weight and the round budget from that comparison. It trains the original and selected settings from the same initialization on seed 43 and replays that seed's archived client schedule for both runs. Both use the original validation split and fitted encoding.
+
+```sh
+uv run --locked --python 3.12 python -m feduab_ecg.vqnn_kl_study \
+  --confirm-study "$KL_STUDY" --study-dir "$STUDY" --seed 43
+```
+
+The new `confirmation/<run-id>/comparison.csv` contains the results for both seeds. `paired_seed_differences.csv` gives the trial-minus-reference changes within each seed for AP, AUROC, NLL, Brier score, ECE, and balanced accuracy when the saved scores are available.
+
 ## Compare equal passes through the training data
 
 The validation-only pilot compares the deterministic pooled circuit with the same circuit trained by FedAvg using all saved training clients. One pooled epoch and one full-participation round each process every training beat once. The inputs, initial weights, batch size and AdamW settings match. Each client trains for one local epoch before the server averages parameters.

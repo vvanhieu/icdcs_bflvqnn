@@ -4,10 +4,12 @@ import argparse
 from dataclasses import replace
 from math import isclose, isfinite
 from pathlib import Path
+from statistics import mean, stdev
 
 from .config import Config
+from .data import sha256_file
 from .experiment import COMPARISON_METRICS, create_run_directory, run, write_csv, write_json
-from .reference import file_reference
+from .reference import capture, file_reference, pinned_json
 from .study import read_json
 from .vqnn_verify import read_rows
 
@@ -111,17 +113,128 @@ def compare_kl(reference_run: Path, rounds: int, kl_weights: tuple[float, ...]) 
     return output
 
 
+def confirm_kl(selection: Path, study_dir: Path, seed: int) -> Path:
+    protocol = read_json(selection / "protocol.json")
+    rounds = protocol["rounds"]
+    selection_seed = protocol["seed"]
+    if seed == selection_seed:
+        raise ValueError("Choose a different training seed for confirmation.")
+    files = protocol["reference_files"]
+    for artifact in files.values():
+        if sha256_file(Path(artifact["path"])) != artifact["sha256"]:
+            raise ValueError(f"A selection reference file changed at {artifact['path']}.")
+    reference_run = Path(protocol["reference_run"])
+    original = Config.load(Path(files["config.json"]["path"]))
+    previous_reference, reference_curve = scores(reference_run, original.kl_weight, rounds, "reference")
+
+    candidates = [row for row in read_rows(selection / "comparison.csv") if row["condition"] == "trial"]
+    if sorted(float(row["kl_weight"]) for row in candidates) != sorted(protocol["trial_kl_weights"]):
+        raise ValueError("Complete the source KL trials before confirming the selected setting.")
+    selected = max(candidates, key=lambda row: float(row["average_precision"]))
+    weight = float(selected["kl_weight"])
+    selected_run = Path(selected["training_run"])
+    base = replace(original, methods=(METHOD,), rounds=rounds)
+    if read_json(selected_run / "status.json") != {"state": "completed", "evaluation_split": "validation"}:
+        raise ValueError("The selected KL trial must be a completed validation run.")
+    if Config.load(selected_run / "config.json") != replace(base, kl_weight=weight):
+        raise ValueError("The selected trial configuration differs from the saved comparison.")
+    reference_clients = pinned_json(files["clients.json"])
+    selected_clients = {**reference_clients, "schedule": reference_clients["schedule"][:rounds]}
+    if read_json(selected_run / "clients.json") != selected_clients:
+        raise ValueError("The selected trial client schedule differs from the saved reference.")
+    for filename in ("observation_splits.csv", "transform.json"):
+        if sha256_file(selected_run / filename) != files[filename]["sha256"]:
+            raise ValueError(f"The selected trial {filename} differs from the saved reference.")
+    previous_trial, trial_curve = scores(selected_run, weight, rounds, "trial")
+    if not isclose(previous_trial["average_precision"], float(selected["average_precision"]), rel_tol=0, abs_tol=1e-12):
+        raise ValueError("The selected trial AP differs from the saved comparison.")
+
+    archived = capture(study_dir)
+    if archived["observation_splits"]["sha256"] != files["observation_splits.csv"]["sha256"]:
+        raise ValueError("The archived split and client membership differ from the KL comparison.")
+    if str(seed) not in archived["runs"]:
+        raise ValueError(f"Training seed {seed} is outside the archived study.")
+    clients = archived["runs"][str(seed)]["clients"]
+    schedule = pinned_json(clients)
+    if schedule["clients"] != reference_clients["clients"] or len(schedule["schedule"]) < rounds:
+        raise ValueError("The archived confirmation schedule differs in client membership or available rounds.")
+    reference = {
+        "transform": files["transform.json"], "observation_splits": files["observation_splits.csv"],
+        "runs": {str(seed): {"clients": clients}},
+        "datasets": {"mitdb": {"manifest": files["dataset.json"]}},
+    }
+    output = create_run_directory(selection / "confirmation")
+    write_json(output / "protocol.json", {
+        "selection": file_reference(selection / "protocol.json"),
+        "selection_comparison": file_reference(selection / "comparison.csv"),
+        "study_dir": str(study_dir), "confirmation_clients": clients,
+        "selection_seed": selection_seed, "confirmation_seed": seed, "rounds": rounds,
+        "reference_kl_weight": original.kl_weight, "trial_kl_weight": weight, "evaluation_split": "validation",
+    })
+    rows = [{"seed": selection_seed, **row} for row in (previous_reference, previous_trial)]
+    curve = [{"seed": selection_seed, **row} for row in reference_curve + trial_curve]
+    budget = f"{rounds} {'round' if rounds == 1 else 'rounds'}"
+    print(f"KL confirmation directory {output}", flush=True)
+    for condition, kl_weight in (("reference", original.kl_weight), ("trial", weight)):
+        print(f"Training seed {seed} with KL weight {kl_weight:g} for {budget}", flush=True)
+        config = replace(base, seed=seed, kl_weight=kl_weight)
+        trained = run(config, output / condition, reference=reference, evaluation_split="validation")
+        result, history = scores(trained, kl_weight, rounds, condition)
+        rows.append({"seed": seed, **result})
+        curve.extend({"seed": seed, **row} for row in history)
+        write_csv(output / "comparison.csv", rows)
+        write_csv(output / "validation_curve.csv", curve)
+
+    current_reference, current_trial = rows[-2:]
+    paired = []
+    for metric in ("average_precision", "auroc", "negative_log_likelihood", "brier", "ece", "balanced_accuracy"):
+        if any(row[metric] is None for row in rows):
+            continue
+        selection_delta = previous_trial[metric] - previous_reference[metric]
+        confirmation_delta = current_trial[metric] - current_reference[metric]
+        paired.append({
+            "metric": metric, "selection_seed": selection_seed, "confirmation_seed": seed,
+            "selection_delta": selection_delta, "confirmation_delta": confirmation_delta,
+            "mean_paired_delta": mean((selection_delta, confirmation_delta)),
+            "sample_sd": stdev((selection_delta, confirmation_delta)),
+        })
+    write_csv(output / "paired_seed_differences.csv", paired)
+    for row in paired:
+        if row["metric"] == "average_precision":
+            print(f"AP change | seed {selection_seed} {row['selection_delta']:+.4f} "
+                  f"| seed {seed} {row['confirmation_delta']:+.4f}")
+    return output
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--reference-run", type=Path, required=True)
-    parser.add_argument("--rounds", type=int, required=True, help="Compare this prefix of the saved schedule.")
-    parser.add_argument("--kl-weights", nargs="+", type=float, required=True)
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--reference-run", type=Path, help="Train KL trials against this saved VQNN run.")
+    source.add_argument("--confirm-study", type=Path, help="Confirm the best trial from a completed KL study.")
+    parser.add_argument("--rounds", type=int, help="Compare this prefix of the saved schedule.")
+    parser.add_argument("--kl-weights", nargs="+", type=float)
+    parser.add_argument("--study-dir", type=Path, help="Classical study containing the archived confirmation schedule.")
+    parser.add_argument("--seed", type=int, help="Training seed for both confirmation arms.")
     args = parser.parse_args()
+    if args.confirm_study:
+        if args.study_dir is None or args.seed is None:
+            parser.error("--confirm-study requires --study-dir and --seed.")
+        if args.rounds is not None or args.kl_weights is not None:
+            parser.error("--confirm-study takes the round budget and KL weights from the completed comparison.")
+    elif args.rounds is None or args.kl_weights is None:
+        parser.error("--reference-run requires --rounds and --kl-weights.")
+    elif args.study_dir is not None or args.seed is not None:
+        parser.error("Use --study-dir and --seed with --confirm-study.")
     try:
-        output = compare_kl(args.reference_run.resolve(), args.rounds, tuple(args.kl_weights))
+        if args.confirm_study:
+            output = confirm_kl(args.confirm_study.resolve(), args.study_dir.resolve(), args.seed)
+        else:
+            output = compare_kl(args.reference_run.resolve(), args.rounds, tuple(args.kl_weights))
     except (OSError, KeyError, ValueError) as error:
         parser.exit(2, f"VQNN KL study failed. {error}\n")
     print(f"KL comparison saved to {output / 'comparison.csv'}")
+    if args.confirm_study:
+        print(f"Paired seed report saved to {output / 'paired_seed_differences.csv'}")
 
 
 if __name__ == "__main__":

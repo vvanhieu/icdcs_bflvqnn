@@ -1,4 +1,5 @@
 from contextlib import redirect_stdout
+from dataclasses import replace
 import io
 from math import ceil
 from pathlib import Path
@@ -17,6 +18,7 @@ from feduab_ecg.reference import check_run, freeze, REFERENCE_FILE
 from feduab_ecg.study import main, METRICS
 from feduab_ecg.svdb_bootstrap import bootstrap, summarize as summarize_bootstrap
 from feduab_ecg.svdb_errors import audit as audit_svdb_errors
+from feduab_ecg.vqnn_kl_study import compare_kl, main as kl_main
 from feduab_ecg.vqnn_study import print_comparison, run_study as run_vqnn_study
 from test_external import read_csv, read_json, write_recordings
 
@@ -133,6 +135,27 @@ class StudyTests(unittest.TestCase):
                 print_comparison(full / "per_seed.csv")
             self.assertIn("Balanced acc.", comparison.getvalue())
             self.assertIn("feduab_vqnn", comparison.getvalue())
+
+            selection = compare_kl(full_run, 1, (0.00003,))
+            with patch("sys.argv", [
+                "feduab_ecg.vqnn_kl_study", "--confirm-study", str(selection),
+                "--study-dir", str(output), "--seed", "43",
+            ]):
+                kl_main()
+            confirmation, = (selection / "confirmation").iterdir()
+            paired_runs = read_csv(confirmation / "comparison.csv")
+            self.assertEqual([row["seed"] for row in paired_runs], ["42", "42", "43", "43"])
+            for row, weight in zip(paired_runs[2:], (full_budget.kl_weight, 0.00003), strict=True):
+                trained = Path(row["training_run"])
+                self.assertEqual(Config.load(trained / "config.json"),
+                                 replace(full_budget, seed=43, methods=("feduab_vqnn",), kl_weight=weight))
+                self.assertEqual(read_json(trained / "clients.json"), read_json(before["43"] / "clients.json"))
+                self.assertEqual(read_json(trained / "transform.json"), read_json(full_run / "transform.json"))
+                self.assertEqual(read_json(trained / "status.json"), {"state": "completed", "evaluation_split": "validation"})
+            paired = {row["metric"]: row for row in read_csv(confirmation / "paired_seed_differences.csv")}
+            ap = [float(row["average_precision"]) for row in paired_runs]
+            self.assertAlmostEqual(float(paired["average_precision"]["selection_delta"]), ap[1] - ap[0])
+            self.assertAlmostEqual(float(paired["average_precision"]["confirmation_delta"]), ap[3] - ap[2])
 
             feduab_delta = next(row for row in read_csv(output / "ablation/paired_differences.csv")
                                 if (row["dataset"], row["method"], row["metric"]) == (

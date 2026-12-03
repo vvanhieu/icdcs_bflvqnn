@@ -58,6 +58,8 @@ A one-round workflow check on generated WFDB records used the original angle ran
 
 The saved-run KL comparison executed on the generated full-angle fixture and on the five-round MIT-BIH full-angle pilot. In the five-round pilot the lower weight gave AP 0.0684 versus the saved 0.0665. Both runs used that pilot's one-local-epoch budget. [KL comparison command](GAUSSIAN_FEDUAB_VQNN.md#compare-local-kl-weights)
 
+The KL confirmation workflow ran both settings on seed 43 using the generated full-angle Q6–L4 fixture. It replayed the archived client schedule with five local epochs, five training draws, and 30 evaluation draws in each arm and exported the paired two-seed comparison. [Confirmation command](GAUSSIAN_FEDUAB_VQNN.md#compare-local-kl-weights)
+
 ## Synthetic ECG run
 
 The run processed 478 eligible beats from 14 generated recordings in 13 groups. The train, validation and test splits contained 341, 62 and 75 beats. Four training clients shared the same schedule across two federated rounds.
