@@ -202,11 +202,14 @@ def fit_neural(
             "validation_seconds": perf_counter() - validation_start,
             "validation_average_precision": validation["average_precision"],
             "validation_nll": validation["negative_log_likelihood"],
+            **({"validation_auroc": validation["auroc"]} if config.vqnn_profile is not None else {}),
         })
         if best_validation is None or validation["average_precision"] > best_validation["average_precision"]:
             best_step, best_validation = step, validation
             best_state = {name: value.detach().clone() for name, value in model.state_dict().items()}
-        if steps > 10 and (step == 1 or step % max(1, steps // 10) == 0 or step == steps):
+        if (steps > 10 or config.vqnn_profile is not None) and (
+            step == 1 or step % max(1, steps // 10) == 0 or step == steps
+        ):
             print(f"  {method} {step}/{steps} | validation AP {validation['average_precision']:.4f}", flush=True)
     model.load_state_dict(best_state)
     if config.threshold_selection == "balanced_accuracy":

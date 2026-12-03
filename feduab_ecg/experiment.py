@@ -142,22 +142,26 @@ def save_evaluation(
     return metrics
 
 
-def run(config: Config, output: Path, *, reference: dict | None = None) -> Path:
+def run(config: Config, output: Path, *, reference: dict | None = None, evaluation_split: str = "test") -> Path:
     config.validate()
+    if evaluation_split not in ("test", "validation"):
+        raise ValueError("Choose the validation or test split for saved predictions.")
     device = setup_device(config)
     run_dir = create_run_directory(output / config.dataset)
     print(f"Run directory {run_dir}", flush=True)
-    write_json(run_dir / "status.json", {"state": "running"})
+    scope = {"evaluation_split": evaluation_split} if evaluation_split == "validation" else {}
+    write_json(run_dir / "status.json", {"state": "running", **scope})
     try:
-        execute(config, device, run_dir, reference=reference)
+        execute(config, device, run_dir, reference=reference, evaluation_split=evaluation_split)
     except (Exception, KeyboardInterrupt) as error:
-        write_json(run_dir / "status.json", {"state": "failed", "error": str(error)})
+        write_json(run_dir / "status.json", {"state": "failed", "error": str(error), **scope})
         raise
-    write_json(run_dir / "status.json", {"state": "completed"})
+    write_json(run_dir / "status.json", {"state": "completed", **scope})
     return run_dir
 
 
-def execute(config: Config, device: torch.device, run_dir: Path, *, reference: dict | None = None) -> None:
+def execute(config: Config, device: torch.device, run_dir: Path, *, reference: dict | None = None,
+            evaluation_split: str = "test") -> None:
     start = perf_counter()
     resolved = asdict(config)
     for name in ("data_dir", "groups_csv"):
@@ -205,7 +209,8 @@ def execute(config: Config, device: torch.device, run_dir: Path, *, reference: d
         })
     features = torch.from_numpy(observations.features).to(device)
     labels = torch.as_tensor(observations.labels, dtype=torch.float32, device=device)
-    test = observations.splits["test"]
+    evaluated = observations.splits[evaluation_split]
+    evaluation_seed = derive_seed(config.seed, 32 if evaluation_split == "validation" else 64)
     preprocessing_seconds = perf_counter() - start
     summary, by_cohort = [], []
     print(f"Prepared {len(observations.labels)} beats across {n_clients} training clients.", flush=True)
@@ -220,10 +225,10 @@ def execute(config: Config, device: torch.device, run_dir: Path, *, reference: d
         else:
             fitted = fit_neural(method, observations, config, features, labels, schedule)
         inference_started = perf_counter()
-        predicted = predict_model(fitted.model, observations.features[test], config, device, derive_seed(config.seed, 64))
+        predicted = predict_model(fitted.model, observations.features[evaluated], config, device, evaluation_seed)
         inference_seconds = perf_counter() - inference_started
-        metrics = save_evaluation(method_dir, observations.labels[test], predicted,
-                                  (observations.rows[index] for index in test), config, fitted.validation["threshold"])
+        metrics = save_evaluation(method_dir, observations.labels[evaluated], predicted,
+                                  (observations.rows[index] for index in evaluated), config, fitted.validation["threshold"])
         write_csv(method_dir / "history.csv", fitted.history)
         write_csv(method_dir / "client_history.csv", fitted.client_history)
         if tabular:
@@ -233,7 +238,7 @@ def execute(config: Config, device: torch.device, run_dir: Path, *, reference: d
 
         resources = {
             "training_seconds": sum(row["training_seconds"] for row in fitted.history),
-            "test_inference_seconds": inference_seconds,
+            f"{evaluation_split}_inference_seconds": inference_seconds,
             "total_seconds": perf_counter() - method_start,
             "trainable_parameters": fitted.trainable_parameters,
             "parameter_payload_bytes": sum(row.get("parameter_payload_bytes", 0) for row in fitted.history),
@@ -247,29 +252,32 @@ def execute(config: Config, device: torch.device, run_dir: Path, *, reference: d
                     sum(row["training_observations"] for row in fitted.history) * config.local_epochs * train_draws
                     if quantum else None
                 ),
-                "test_statevector_evolutions": len(test) * eval_draws if quantum else None,
+                f"{evaluation_split}_statevector_evolutions": len(evaluated) * eval_draws if quantum else None,
             })
+        scores = {"validation": fitted.validation}
+        scores[evaluation_split] = metrics
         write_json(method_dir / "metrics.json", {
-            "method": method, "best_step": fitted.best_step, "validation": fitted.validation,
-            "test": metrics, "resources": resources,
+            "method": method, "best_step": fitted.best_step, **scores, "resources": resources,
         })
         summary.append({
             "method": method, "best_step": fitted.best_step,
             "validation_average_precision": fitted.validation["average_precision"],
-            **{f"test_{name}": metrics[name] for name in COMPARISON_METRICS},
+            **{f"{evaluation_split}_{name}": metrics[name] for name in COMPARISON_METRICS},
             **resources,
         })
         if config.dataset == "combined":
-            source = np.array([observations.rows[index]["source_dataset"] for index in test])
+            source = np.array([observations.rows[index]["source_dataset"] for index in evaluated])
             for cohort in config.cohorts:
                 subset = source == cohort
                 selected = Prediction(predicted.probability[subset])
-                cohort_metrics, _ = score(observations.labels[test][subset], selected,
+                cohort_metrics, _ = score(observations.labels[evaluated][subset], selected,
                                           config.calibration_bins, fitted.validation["threshold"])
                 by_cohort.append({"dataset": cohort, "method": method, "observations": int(subset.sum()),
                                   **{key: cohort_metrics[key] for key in COMPARISON_METRICS}})
-        print(f"  validation AP {fitted.validation['average_precision']:.4f} | test AP {metrics['average_precision']:.4f}",
-              flush=True)
+        result = f"  validation AP {fitted.validation['average_precision']:.4f}"
+        if evaluation_split == "test":
+            result += f" | test AP {metrics['average_precision']:.4f}"
+        print(result, flush=True)
 
     write_csv(run_dir / "comparison.csv", summary)
     if by_cohort:

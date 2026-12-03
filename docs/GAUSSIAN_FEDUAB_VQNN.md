@@ -43,6 +43,15 @@ uv run --locked --python 3.12 python -m feduab_ecg.vqnn_study \
   --study-dir "$STUDY" --profile q6-l4 --smoke
 ```
 
-Add `--external` to score the saved SVDB and INCART cohorts. Omit `--smoke` to use the original round, epoch and posterior sample budgets across the study’s five seeds. `--seeds 42` limits the run to the chosen reference seed. Use the one-round timings to estimate the full run cost.
+Use five rounds with evaluation on MIT-BIH validation to check learning after the one-round pilot.
+
+```sh
+uv run --locked --python 3.12 python -m feduab_ecg.vqnn_study \
+  --study-dir "$STUDY" --profile q6-l4 --seeds 42 --smoke --rounds 5 --validation-only
+```
+
+This run uses the first five rounds of the saved schedule and the smoke profile’s local epoch and posterior draw counts. The output under `vqnn/q6-l4/validation/` includes each method’s per-round AP, AUROC, NLL, and the constant-score AP given by validation abnormal-beat prevalence in `validation_curve.csv`. Check round-one AP against the prior pilot and follow its trajectory over the remaining rounds.
+
+Use `--external` with the first study command to score the saved SVDB and INCART cohorts. Omit `--smoke` from that command to use the original round, epoch and posterior sample budgets across the study’s five seeds. `--seeds 42` limits the run to the chosen reference seed. Use the short-run timings to estimate the full run cost.
 
 Each run saves `comparison.csv`, `circuit.json`, the input transform, client and split manifests, per-method checkpoints, and prediction, uncertainty and calibration files. The study adds `runs.csv`, `per_seed.csv`, `summary.csv`, `error_detection.csv` and `risk_coverage.csv`. Timing, parameter counts and simulated payload bytes use the same reporting code as the classical benchmark. Statevector evolution counts describe batched simulation work per input and draw.

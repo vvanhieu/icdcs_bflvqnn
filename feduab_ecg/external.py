@@ -45,6 +45,8 @@ def validate_saved_run(training_run: Path, paths: dict[str, Path]) -> Path:
     status = json.loads((training_run / "status.json").read_text(encoding="utf-8"))
     if status.get("state") != "completed":
         raise ValueError(f"Use a completed MIT-BIH training run. Current run status is {status.get('state')}.")
+    if status.get("evaluation_split") == "validation":
+        raise ValueError("External scoring requires a run with a saved MIT-BIH held-out evaluation.")
     config = Config.load(training_run / "config.json")
     if config.dataset != "mitdb":
         raise ValueError("External validation requires a run trained on MIT-BIH (dataset=mitdb).")

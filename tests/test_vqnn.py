@@ -113,3 +113,24 @@ class VQNNTests(unittest.TestCase):
             )
             self.assertAlmostEqual(best, read_json(method_dir / "metrics.json")["validation"]["balanced_accuracy"])
             self.assertEqual(read_json(result / "status.json")["state"], "completed")
+
+    def test_validation_only_exports_validation_predictions_and_round_history(self):
+        path = Path(__file__).resolve().parents[1] / "configs/vqnn-smoke.json"
+        config = replace(Config.load(path), methods=("feduab_vqnn",), rounds=2)
+        with TemporaryDirectory() as directory, redirect_stdout(io.StringIO()):
+            result = run(config, Path(directory), evaluation_split="validation")
+            saved = read_json(result / "status.json")
+            self.assertEqual(saved, {"state": "completed", "evaluation_split": "validation"})
+            method_dir = result / "feduab_vqnn"
+            metrics = read_json(method_dir / "metrics.json")
+            self.assertNotIn("test", metrics)
+            with (method_dir / "predictions.csv").open(newline="") as stream:
+                rows = list(csv.DictReader(stream))
+            self.assertEqual(len(rows), metrics["validation"]["observations"])
+            self.assertEqual({row["split"] for row in rows}, {"validation"})
+            with (method_dir / "history.csv").open(newline="") as stream:
+                history = list(csv.DictReader(stream))
+            self.assertEqual([int(row["step"]) for row in history], [1, 2])
+            self.assertIn("validation_auroc", history[0])
+            self.assertAlmostEqual(float(history[metrics["best_step"] - 1]["validation_average_precision"]),
+                                   metrics["validation"]["average_precision"])
