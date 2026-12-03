@@ -52,6 +52,15 @@ uv run --locked --python 3.12 python -m feduab_ecg.vqnn_study \
 
 This run uses the first five rounds of the saved schedule and the smoke profile’s local epoch and posterior draw counts. The output under `vqnn/q6-l4/validation/` includes each method’s per-round AP, AUROC, NLL, and the constant-score AP given by validation abnormal-beat prevalence in `validation_curve.csv`. Check round-one AP against the prior pilot and follow its trajectory over the remaining rounds.
 
+If both federated VQNNs finish below the constant-score AP, run a pooled-training diagnostic using the same split, 12 Dense-Angle inputs and seed.
+
+```sh
+uv run --locked --python 3.12 python -m feduab_ecg.vqnn_study \
+  --study-dir "$STUDY" --profile q6-l4 --seeds 42 --central-epochs 3 --validation-only
+```
+
+The deterministic Q6–L4 circuit and the compact MLP each train for three epochs on all MIT-BIH training beats. The study writes to `vqnn/q6-l4/centralized-validation/`. Each `step` in `validation_curve.csv` represents one epoch. The training AP and AUROC in `per_seed.csv` use the checkpoint selected by validation AP, so they can be compared to validation performance for the same checkpoint.
+
 Use `--external` with the first study command to score the saved SVDB and INCART cohorts. Omit `--smoke` from that command to use the original round, epoch and posterior sample budgets across the study’s five seeds. `--seeds 42` limits the run to the chosen reference seed. Use the short-run timings to estimate the full run cost.
 
 Each run saves `comparison.csv`, `circuit.json`, the input transform, client and split manifests, per-method checkpoints, and prediction, uncertainty and calibration files. The study adds `runs.csv`, `per_seed.csv`, `summary.csv`, `error_detection.csv` and `risk_coverage.csv`. Timing, parameter counts and simulated payload bytes use the same reporting code as the classical benchmark. Statevector evolution counts describe batched simulation work per input and draw.

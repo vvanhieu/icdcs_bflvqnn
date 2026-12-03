@@ -134,3 +134,26 @@ class VQNNTests(unittest.TestCase):
             self.assertIn("validation_auroc", history[0])
             self.assertAlmostEqual(float(history[metrics["best_step"] - 1]["validation_average_precision"]),
                                    metrics["validation"]["average_precision"])
+
+    def test_centralized_validation_scores_selected_models_on_pooled_training_beats(self):
+        path = Path(__file__).resolve().parents[1] / "configs/vqnn-smoke.json"
+        config = replace(Config.load(path), methods=("mlp", "vqnn"), central_epochs=2)
+        with TemporaryDirectory() as directory, redirect_stdout(io.StringIO()):
+            result = run(config, Path(directory), evaluation_split="validation")
+            self.assertEqual(read_json(result / "clients.json")["schedule"], [])
+            train_count = read_json(result / "splits.json")["train"]["observations"]
+            with (result / "comparison.csv").open(newline="") as stream:
+                comparison = {row["method"]: row for row in csv.DictReader(stream)}
+            for method in config.methods:
+                method_dir = result / method
+                metrics = read_json(method_dir / "metrics.json")
+                self.assertEqual(metrics["train"]["observations"], train_count)
+                self.assertNotIn("test", metrics)
+                self.assertEqual(float(comparison[method]["train_average_precision"]),
+                                 metrics["train"]["average_precision"])
+                self.assertEqual(metrics["resources"]["parameter_payload_bytes"], 0)
+                with (method_dir / "history.csv").open(newline="") as stream:
+                    history = list(csv.DictReader(stream))
+                self.assertEqual([int(row["step"]) for row in history], [1, 2])
+            quantum_resources = read_json(result / "vqnn" / "metrics.json")["resources"]
+            self.assertEqual(quantum_resources["training_statevector_evolutions"], 2 * train_count)

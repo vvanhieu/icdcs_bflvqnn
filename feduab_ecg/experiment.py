@@ -181,11 +181,11 @@ def execute(config: Config, device: torch.device, run_dir: Path, *, reference: d
     num_participants = min(n_clients, config.clients_per_round)
     federated = any(method in FEDERATED for method in config.methods)
     if reference is not None:
-        schedule = pinned_clients["schedule"][:config.rounds]
-        if len(schedule) != config.rounds or any(
+        schedule = pinned_clients["schedule"][:config.rounds] if federated else []
+        if federated and (len(schedule) != config.rounds or any(
             len(set(clients)) != num_participants or len(clients) != num_participants
             or not set(clients) <= set(range(n_clients)) for clients in schedule
-        ):
+        )):
             raise ValueError("The requested federated budget differs from the saved client schedule.")
         expected = pinned_json(reference["datasets"]["mitdb"]["manifest"])["inventory"]
         if observations.manifest["inventory"] != expected:
@@ -209,7 +209,9 @@ def execute(config: Config, device: torch.device, run_dir: Path, *, reference: d
         })
     features = torch.from_numpy(observations.features).to(device)
     labels = torch.as_tensor(observations.labels, dtype=torch.float32, device=device)
+    train = observations.splits["train"]
     evaluated = observations.splits[evaluation_split]
+    pooled_diagnostic = config.vqnn_profile is not None and evaluation_split == "validation" and not federated
     evaluation_seed = derive_seed(config.seed, 32 if evaluation_split == "validation" else 64)
     preprocessing_seconds = perf_counter() - start
     summary, by_cohort = [], []
@@ -239,7 +241,6 @@ def execute(config: Config, device: torch.device, run_dir: Path, *, reference: d
         resources = {
             "training_seconds": sum(row["training_seconds"] for row in fitted.history),
             f"{evaluation_split}_inference_seconds": inference_seconds,
-            "total_seconds": perf_counter() - method_start,
             "trainable_parameters": fitted.trainable_parameters,
             "parameter_payload_bytes": sum(row.get("parameter_payload_bytes", 0) for row in fitted.history),
         }
@@ -247,15 +248,24 @@ def execute(config: Config, device: torch.device, run_dir: Path, *, reference: d
             quantum = method in VQNN_METHODS
             train_draws = config.train_mc_samples if method in BAYESIAN else 1
             eval_draws = config.eval_mc_samples if method in BAYESIAN else 1
+            training_rows = sum(row.get("training_observations", len(train)) for row in fitted.history)
+            epochs_per_step = config.local_epochs if method in FEDERATED else 1
             resources.update({
-                "training_statevector_evolutions": (
-                    sum(row["training_observations"] for row in fitted.history) * config.local_epochs * train_draws
-                    if quantum else None
-                ),
+                "training_statevector_evolutions": training_rows * epochs_per_step * train_draws if quantum else None,
                 f"{evaluation_split}_statevector_evolutions": len(evaluated) * eval_draws if quantum else None,
             })
         scores = {"validation": fitted.validation}
         scores[evaluation_split] = metrics
+        train_summary = {}
+        if pooled_diagnostic:
+            started = perf_counter()
+            train_prediction = predict_model(fitted.model, observations.features[train], config, device, evaluation_seed)
+            train_metrics, _ = score(observations.labels[train], train_prediction, config.calibration_bins,
+                                     fitted.validation["threshold"])
+            scores["train"] = train_metrics
+            resources["train_diagnostic_seconds"] = perf_counter() - started
+            train_summary = {f"train_{name}": train_metrics[name] for name in ("average_precision", "auroc")}
+        resources["total_seconds"] = perf_counter() - method_start
         write_json(method_dir / "metrics.json", {
             "method": method, "best_step": fitted.best_step, **scores, "resources": resources,
         })
@@ -263,7 +273,7 @@ def execute(config: Config, device: torch.device, run_dir: Path, *, reference: d
             "method": method, "best_step": fitted.best_step,
             "validation_average_precision": fitted.validation["average_precision"],
             **{f"{evaluation_split}_{name}": metrics[name] for name in COMPARISON_METRICS},
-            **resources,
+            **train_summary, **resources,
         })
         if config.dataset == "combined":
             source = np.array([observations.rows[index]["source_dataset"] for index in evaluated])
@@ -275,6 +285,8 @@ def execute(config: Config, device: torch.device, run_dir: Path, *, reference: d
                 by_cohort.append({"dataset": cohort, "method": method, "observations": int(subset.sum()),
                                   **{key: cohort_metrics[key] for key in COMPARISON_METRICS}})
         result = f"  validation AP {fitted.validation['average_precision']:.4f}"
+        if pooled_diagnostic:
+            result += f" | training AP {scores['train']['average_precision']:.4f}"
         if evaluation_split == "test":
             result += f" | test AP {metrics['average_precision']:.4f}"
         print(result, flush=True)

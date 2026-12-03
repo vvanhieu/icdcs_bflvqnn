@@ -11,7 +11,7 @@ uv run --locked python -m compileall -q feduab_ecg tests
 
 ## Automated checks
 
-All 24 tests passed. They cover:
+All 25 tests passed. They cover:
 
 - Group-disjoint splits, exactly-once assignment to clients and train-only scaling.
 - Actual WFDB file reads on generated 360 Hz records, including shared group IDs, expected resampled positions, boundary and label exclusions, file hashing, and missing input errors.
@@ -25,6 +25,7 @@ All 24 tests passed. They cover:
 - Selective inference preserves tied scores, training-only window and feature fitting is independent of the validation signal, and centered-power noise injection reaches the requested SNR.
 - Dense-Angle statevectors agree with explicit gate matrices both with and without re-uploading. Gaussian circuit and readout parameters receive finite gradients and pass the existing FedUAB fusion. Tests also verify train-only input fitting, checkpoint prediction replay, and the MIT-BIH validation cutoff rule.
 - Validation-only VQNN runs save validation predictions and per-round histories for the selected model.
+- Centralized pilots train both models on the pooled training split, save training AP for each selected checkpoint, and report zero federated payload bytes.
 - Analytic Gaussian conflation, agreement with the archived FedUAB server on unequal sample counts, and stability at extreme dispersion values.
 - Gradient flow through posterior means and dispersions, probability averaging, variance decomposition and single-class metric handling.
 - Two end-to-end CPU experiments with identical splits, client schedules, test probabilities and metrics for a fixed seed. The tests also verify validation-only checkpoint selection, posterior parameter updates and payload calculations.
@@ -41,6 +42,8 @@ The classical-stage checks used the same generated WFDB inputs and saved models.
 The Q4–L2 synthetic check and the Q6–L4 one-round comparison passed. Q6–L4 used the saved split, training feature transform and first client schedule from the generated WFDB reference. It reloaded all four models for MIT-BIH held-out, SVDB and INCART reporting, including calibration and risk–coverage outputs. These are software validation runs. [Gaussian FedUAB-VQNN](GAUSSIAN_FEDUAB_VQNN.md)
 
 The five-round validation-only pilot reproduced the first-round AP for all four methods on the generated WFDB reference. It followed the first five saved client rounds and exported 20 learning-curve rows and validation predictions. [Validation pilot command](GAUSSIAN_FEDUAB_VQNN.md#run-the-first-comparison)
+
+The three-epoch pooled pilot completed on the generated WFDB reference. It reproduced the five-round pilot’s observation split and Dense-Angle transform and saved both models’ training and validation scores with six learning-curve rows. [Pooled pilot command](GAUSSIAN_FEDUAB_VQNN.md#run-the-first-comparison)
 
 ## Synthetic ECG run
 

@@ -17,6 +17,7 @@ from .uncertainty import analyze_predictions
 
 
 METHODS = ("fedavg", "fedavg_vqnn", "feduab", "feduab_vqnn")
+CENTRAL_METHODS = ("mlp", "vqnn")
 
 
 def save_scores(output: Path, rows: list[dict]) -> None:
@@ -37,9 +38,11 @@ def save_scores(output: Path, rows: list[dict]) -> None:
 
 def run_study(study_dir: Path, profile: str, requested_seeds: list[int] | None, smoke: bool,
               external: bool, output_root: Path | None, *, rounds: int | None = None,
-              validation_only: bool = False) -> Path:
+              validation_only: bool = False, central_epochs: int | None = None) -> Path:
     if rounds is not None and rounds < 1:
         raise ValueError("Choose at least one federated round.")
+    if central_epochs is not None and (central_epochs < 1 or rounds is not None):
+        raise ValueError("Choose a positive number of centralized epochs or a federated round budget.")
     if validation_only and external:
         raise ValueError("Choose validation-only scoring or external scoring for this run.")
     reference = capture(study_dir)
@@ -59,13 +62,17 @@ def run_study(study_dir: Path, profile: str, requested_seeds: list[int] | None, 
         verify_input_files(load_reference(Path(protocol["reference_run"]), Path(protocol["reference_external"])))
 
     evaluation_split = "validation" if validation_only else "test"
+    centralized = central_epochs is not None
+    methods = CENTRAL_METHODS if centralized else METHODS
     phase = "validation" if validation_only else ("smoke" if smoke else "full")
+    if centralized:
+        phase = f"centralized-{phase}"
     root = output_root or study_dir / "vqnn" / profile / phase
     output = create_run_directory(root)
     write_json(output / REFERENCE_FILE, reference)
     write_json(output / "protocol.json", {
-        "profile": profile, "methods": list(METHODS), "training_seeds": seeds, "smoke": smoke,
-        "evaluation_split": evaluation_split, "rounds_override": rounds,
+        "profile": profile, "methods": list(methods), "training_seeds": seeds, "smoke": smoke,
+        "evaluation_split": evaluation_split, "rounds_override": rounds, "central_epochs_override": central_epochs,
         "external": list(paths) if external else [],
         "checkpoint_selection": "MIT-BIH validation average precision",
         "threshold_selection": "MIT-BIH validation balanced accuracy on a 201-point grid",
@@ -75,7 +82,7 @@ def run_study(study_dir: Path, profile: str, requested_seeds: list[int] | None, 
     for seed in seeds:
         archived = archived_configs[seed]
         config = replace(
-            archived, data_dir=reference["datasets"]["mitdb"]["data_dir"], methods=METHODS,
+            archived, data_dir=reference["datasets"]["mitdb"]["data_dir"], methods=methods,
             vqnn_profile=profile, vqnn_reupload=True, optimizer="adamw", learning_rate=0.001,
             weight_decay=0.0001, gradient_clip_norm=1.0, threshold_selection="balanced_accuracy",
         )
@@ -83,7 +90,10 @@ def run_study(study_dir: Path, profile: str, requested_seeds: list[int] | None, 
             config = replace(config, rounds=1, local_epochs=1, train_mc_samples=1, eval_mc_samples=4)
         if rounds is not None:
             config = replace(config, rounds=rounds)
-        print(f"Training {profile} and matched controls for seed {seed}, {config.rounds} rounds", flush=True)
+        if centralized:
+            config = replace(config, central_epochs=central_epochs)
+        budget = f"{config.central_epochs} centralized epochs" if centralized else f"{config.rounds} rounds"
+        print(f"Training {profile} and matched controls for seed {seed}, {budget}", flush=True)
         training = run(config, output, reference=reference, evaluation_split=evaluation_split)
         evaluation = validate_saved_run(training, paths) if external else None
         runs.append({"seed": seed, "training_run": str(training), "external_run": str(evaluation) if evaluation else ""})
@@ -95,16 +105,21 @@ def run_study(study_dir: Path, profile: str, requested_seeds: list[int] | None, 
             prevalence = validation["positives"] / validation["observations"]
             print(f"Validation constant-score AP {prevalence:.4f} ({validation['positives']}/{validation['observations']} abnormal)",
                   flush=True)
-        for method in METHODS:
+        for method in methods:
             if validation_only:
                 with (training / method / "history.csv").open(newline="", encoding="utf-8") as stream:
                     curve.extend({"seed": seed, "method": method, "constant_score_ap": prevalence, **row}
                                  for row in csv.DictReader(stream))
             for dataset, (folder, split) in cohorts.items():
                 context = {"seed": seed, "dataset": dataset, "method": method}
-                metrics = read_json(folder / method / "metrics.json")[split]
+                saved_metrics = read_json(folder / method / "metrics.json")
+                metrics = saved_metrics[split]
+                training_metrics = saved_metrics.get("train", {})
+                training_summary = ({"train_average_precision": training_metrics["average_precision"],
+                                     "train_auroc": training_metrics["auroc"]} if training_metrics else {})
                 rows.append({**context,
-                             **{key: metrics[key] for key in ("observations", "threshold", *COMPARISON_METRICS)}})
+                             **{key: metrics[key] for key in ("observations", "threshold", *COMPARISON_METRICS)},
+                             **training_summary})
                 if method in BAYESIAN:
                     _, scores, points = analyze_predictions(folder / method, split)
                     detection.extend({**context, **row} for row in scores)
@@ -124,21 +139,25 @@ def main() -> None:
     parser.add_argument("--profile", choices=VQNN_PROFILES, default="q6-l4")
     parser.add_argument("--seeds", type=int, nargs="+")
     parser.add_argument("--smoke", action="store_true", help="Use a short budget on the saved MIT-BIH split.")
-    parser.add_argument("--rounds", type=int, help="Override the round budget using a prefix of the saved schedule.")
+    budget = parser.add_mutually_exclusive_group()
+    budget.add_argument("--rounds", type=int, help="Override the round budget using a prefix of the saved schedule.")
+    budget.add_argument("--central-epochs", type=int, help="Compare a pooled-data MLP and VQNN for this many epochs.")
     scoring = parser.add_mutually_exclusive_group()
     scoring.add_argument("--external", action="store_true", help="Score SVDB and INCART from the saved reference.")
-    scoring.add_argument("--validation-only", action="store_true", help="Score MIT-BIH validation and save each round's curve.")
+    scoring.add_argument("--validation-only", action="store_true", help="Score MIT-BIH validation and save the learning curve.")
     parser.add_argument("--output-dir", type=Path)
     args = parser.parse_args()
     try:
         output = run_study(args.study_dir.resolve(), args.profile, args.seeds, args.smoke,
                            args.external, args.output_dir.resolve() if args.output_dir else None,
-                           rounds=args.rounds, validation_only=args.validation_only)
+                           rounds=args.rounds, validation_only=args.validation_only, central_epochs=args.central_epochs)
     except (OSError, ValueError, KeyError) as error:
         parser.exit(2, f"VQNN study failed. {error}\n")
     print(f"VQNN comparison saved to {output / 'summary.csv'}")
     if args.validation_only:
         print(f"Validation curve saved to {output / 'validation_curve.csv'}")
+        if args.central_epochs is not None:
+            print(f"Training and validation scores saved to {output / 'per_seed.csv'}")
 
 
 if __name__ == "__main__":

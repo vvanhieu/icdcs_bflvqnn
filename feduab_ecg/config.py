@@ -7,9 +7,9 @@ from pathlib import Path
 
 
 METHODS = ("logistic", "random_forest", "mlp", "fedavg", "fedprox", "feduab")
-VQNN_METHODS = ("fedavg_vqnn", "feduab_vqnn")
+VQNN_METHODS = ("vqnn", "fedavg_vqnn", "feduab_vqnn")
 VQNN_PROFILES = {"q4-l2": (4, 2), "q6-l4": (6, 4)}
-FEDERATED = frozenset(("fedavg", "fedprox", "feduab", *VQNN_METHODS))
+FEDERATED = frozenset(("fedavg", "fedprox", "feduab", "fedavg_vqnn", "feduab_vqnn"))
 BAYESIAN = frozenset(("feduab", "feduab_vqnn"))
 TABULAR = frozenset(("logistic", "random_forest"))
 
