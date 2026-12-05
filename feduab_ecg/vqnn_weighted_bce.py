@@ -1,15 +1,21 @@
-"""Compare quantum positive-class weights against a saved standard-BCE run."""
+"""Compare quantum BCE weighting or minibatch ordering against a saved standard-BCE run."""
 
 import argparse
+from collections import defaultdict
 from dataclasses import asdict, replace
 from importlib.metadata import version
 from pathlib import Path
 
+import numpy as np
+import torch
+
 from .config import FEDERATED, VQNN_METHODS, Config
 from .data import Observations, prepare, sha256_file
 from .experiment import create_run_directory, environment, save_data_manifests, setup_device, write_csv, write_json
+from .operating_point import decision_metrics, threshold_for_target
 from .reference import file_reference, pinned_json
 from .study import read_json
+from .training import derive_seed
 from .vqnn_encoding import PROFILE, encoding_config, training_schedules
 from .vqnn_encoding_audit import TRAINING_FILES, TRAINING_PACKAGES
 from .vqnn_encoding_trial import METRICS, train_case
@@ -17,7 +23,7 @@ from .vqnn_inputs import apply_angles, fit_angle_mapping
 from .vqnn_portable import MANIFEST, load_bundle
 from .vqnn_reference import verify_files
 from .vqnn_verify import read_rows
-from .vqnn_weighted_update import validate_positive_weight
+from .vqnn_weighted_update import shuffled_minibatches, validate_positive_weight
 
 
 MAPPING = "half_pi_times_tanh"
@@ -80,16 +86,77 @@ def audit_imbalance(output: Path, beats: Observations, schedule: list[list[int]]
     } for step, selected in enumerate(schedule, 1)))
 
 
+def batch_order_counts(case: Path, beats: Observations, schedule: list[list[int]], config: Config) -> dict:
+    observed = defaultdict(list)
+    for row in read_rows(case / "batch_class_distribution.csv"):
+        key = tuple(int(row[field]) for field in ("step", "client", "local_epoch"))
+        observed[key].append((int(row["batch_size"]), int(row["abnormal_beats"])))
+    labels = torch.as_tensor(beats.labels)
+    batches, baseline_empty, stratified_empty = 0, 0, 0
+    for step, clients in enumerate(schedule, 1):
+        for client in clients:
+            rows = torch.as_tensor(beats.clients[client])
+            shuffle = torch.Generator().manual_seed(derive_seed(config.seed, step, client))
+            abnormalities = int(labels[rows].sum())
+            for epoch in range(1, config.local_epochs + 1):
+                original = shuffled_minibatches(rows, config.batch_size, shuffle)
+                key = (step, client, epoch)
+                recorded = observed.pop(key, [])
+                sizes = [len(batch) for batch in original]
+                counts = [count for _, count in recorded]
+                empty = counts.count(0)
+                if ([size for size, _ in recorded] != sizes or sum(counts) != abnormalities
+                        or any(not 0 <= count <= size for size, count in recorded)
+                        or empty != max(0, len(sizes) - abnormalities)):
+                    raise ValueError(f"Stratification changed exposure or missed achievable coverage at {case}, {key}.")
+                batches += len(original)
+                baseline_empty += sum(not labels[batch].any().item() for batch in original)
+                stratified_empty += empty
+    if observed:
+        raise ValueError(f"Unexpected client epochs in the batch log at {case}.")
+    return {"total_batches": batches, "baseline_zero_abnormal_batches": baseline_empty,
+            "stratified_zero_abnormal_batches": stratified_empty}
+
+
+def matched_recall(baseline: dict, trial: dict) -> dict:
+    original, stratified = (read_rows(Path(row["run_directory"]) / "predictions.csv") for row in (baseline, trial))
+    if [(row["observation_id"], row["label"]) for row in original] != [
+        (row["observation_id"], row["label"]) for row in stratified
+    ] or any(row["split"] != "validation" for rows in (original, stratified) for row in rows):
+        raise ValueError("The saved control and trial must predict the same validation beats.")
+    labels = np.array([int(row["label"]) for row in original])
+    control_scores, trial_scores = (
+        np.array([float(row["positive_probability"]) for row in rows]) for rows in (original, stratified)
+    )
+    target = decision_metrics(labels, control_scores, baseline["threshold"])["tp"]
+    points = []
+    for scores in (control_scores, trial_scores):
+        threshold = threshold_for_target(scores[labels == 1], target)
+        points.append(decision_metrics(labels, scores, threshold))
+    before, after = points
+    return {"target_true_positives": target,
+            "baseline_matched_recall": before["sensitivity"], "stratified_matched_recall": after["sensitivity"],
+            "baseline_matched_precision": before["precision"], "stratified_matched_precision": after["precision"],
+            "baseline_matched_fp": before["fp"], "stratified_matched_fp": after["fp"],
+            "delta_fp_at_baseline_recall": after["fp"] - before["fp"]}
+
+
 def run_study(control: Path, archive: Path, output_root: Path,
-              weights: tuple[float, ...], methods: tuple[str, ...]) -> Path:
+              weights: tuple[float, ...], methods: tuple[str, ...], *, stratify_batches: bool = False) -> Path:
     if any(output_root.is_relative_to(path) for path in (control, archive)):
         raise ValueError("Choose an output folder outside the saved control and portable archive.")
     for weight in weights:
         validate_positive_weight(weight)
-    if not weights or 1.0 in weights or len(weights) != len(set(weights)):
-        raise ValueError("Supply distinct positive trial weights. Weight 1 is the saved control.")
     if not methods or len(methods) != len(set(methods)) or set(methods) - set(VQNN_METHODS):
         raise ValueError("Choose distinct quantum methods.")
+    if stratify_batches:
+        if weights or any(method not in FEDERATED for method in methods):
+            raise ValueError("Use standard BCE and federated quantum methods for stratification.")
+        trials = [(1.0, "stratified_batches", "stratified")]
+    else:
+        if not weights or 1.0 in weights or len(weights) != len(set(weights)):
+            raise ValueError("Supply distinct positive trial weights. Weight 1 is the saved control.")
+        trials = [(weight, "weighted_bce", f"weight-{weight}") for weight in weights]
 
     bundle, files = load_bundle(archive)
     control_files = [file_reference(path) for path in sorted(control.rglob("*")) if path.is_file()]
@@ -155,10 +222,12 @@ def run_study(control: Path, archive: Path, output_root: Path,
             raise ValueError(f"The saved settings, input transform or schedule differ for {method}.")
         baselines[method] = case_score(case, trial, 1.0, "saved_control")
         configurations[method] = trial
-        curves.extend({"method": method, "positive_weight": 1.0, **row} for row in read_rows(case / "history.csv"))
+        curves.extend({"method": method, "condition": "saved_control", "positive_weight": 1.0, **row}
+                      for row in read_rows(case / "history.csv"))
 
     output = create_run_directory(output_root)
-    print(f"Weighted BCE study directory {output}", flush=True)
+    study_name = "Stratified BCE" if stratify_batches else "Weighted BCE"
+    print(f"{study_name} study directory {output}", flush=True)
     write_json(output / "status.json", {"state": "running"})
     write_json(output / "environment.json", packages)
     write_json(output / "protocol.json", {
@@ -166,6 +235,7 @@ def run_study(control: Path, archive: Path, output_root: Path,
         "configuration": asdict(config), "methods": list(methods), "control": str(control),
         "control_files": control_files, "portable_reference": files[MANIFEST], "schedule_rounds": budget,
         "positive_weights": [1.0, *weights], "negative_weight": 1.0, "loss_reduction": "mean over minibatch",
+        "trial_batch_order": "stratified" if stratify_batches else "shuffle",
         "checkpoint_selection": protocol["checkpoint_selection"], "threshold_selection": protocol["threshold_selection"],
         "seed_schedule": schedule, "source_study": bundle["classical_reference"]["canonical_study"],
     })
@@ -176,23 +246,28 @@ def run_study(control: Path, archive: Path, output_root: Path,
             raise ValueError("The reconstructed MIT-BIH split or client assignments differ from the archive.")
         audit_imbalance(output, beats, schedule, config)
         write_csv(output / "comparison.csv", rows)
-        for weight in weights:
+        for weight, condition, directory in trials:
             for method, trial in configurations.items():
-                case = output / f"weight-{weight}" / method
-                print(f"{method} | seed {seed} | positive weight {weight:g}", flush=True)
+                case = output / directory / method
+                intervention = "stratified minibatches" if stratify_batches else f"positive weight {weight:g}"
+                print(f"{method} | seed {seed} | {intervention}", flush=True)
                 _, history = train_case(case, trial, beats, schedule if method in FEDERATED else [], device,
-                                        positive_weight=weight)
-                result = case_score(case, trial, weight, "weighted_bce")
+                                        positive_weight=weight, stratify_batches=stratify_batches)
+                result = case_score(case, trial, weight, condition)
                 baseline = baselines[method]
                 if any(result[field] != baseline[field] for field in RESOURCE_FIELDS if field != "training_seconds"):
                     raise ValueError(f"The training exposure differs from the saved control at {case}.")
                 rows.append(result)
-                curves.extend({"method": method, "positive_weight": weight, **row} for row in history)
-                differences.append({"seed": seed, "method": method, "positive_weight": weight,
-                                    "baseline_ap": baseline["average_precision"], "weighted_ap": result["average_precision"],
-                                    **{f"delta_{name}": result[name] - baseline[name]
-                                       if result[name] is not None and baseline[name] is not None else None
-                                       for name in VALIDATION_METRICS}})
+                curves.extend({"method": method, "condition": condition, "positive_weight": weight, **row} for row in history)
+                ap_column = "stratified_ap" if stratify_batches else "weighted_ap"
+                difference = {"seed": seed, "method": method, "positive_weight": weight,
+                              "baseline_ap": baseline["average_precision"], ap_column: result["average_precision"],
+                              **{f"delta_{name}": result[name] - baseline[name]
+                                 if result[name] is not None and baseline[name] is not None else None
+                                 for name in VALIDATION_METRICS}}
+                if stratify_batches:
+                    difference.update(batch_order_counts(case, beats, schedule, trial), **matched_recall(baseline, result))
+                differences.append(difference)
                 write_csv(output / "comparison.csv", rows)
                 write_csv(output / "paired_differences.csv", differences)
                 print(f"  Δ validation AP {differences[-1]['delta_average_precision']:+.4f}", flush=True)
@@ -212,15 +287,20 @@ def main() -> None:
     parser.add_argument("--reference-run", type=Path, required=True, help="Completed half-angle standard-BCE study.")
     parser.add_argument("--portable-reference", type=Path, required=True)
     parser.add_argument("--output-dir", type=Path, required=True)
-    parser.add_argument("--positive-weights", type=float, nargs="+", default=(2.0, 4.0))
+    intervention = parser.add_mutually_exclusive_group()
+    intervention.add_argument("--positive-weights", type=float, nargs="+", help="Positive class weights (default: 2 and 4).")
+    intervention.add_argument("--stratified-batches", action="store_true",
+                              help="Spread abnormal beats across local batches with standard BCE.")
     parser.add_argument("--methods", choices=VQNN_METHODS, nargs="+", default=DEFAULT_METHODS)
     args = parser.parse_args()
+    weights = () if args.stratified_batches else tuple(args.positive_weights or (2.0, 4.0))
+    study_name = "Stratified BCE" if args.stratified_batches else "Weighted BCE"
     try:
         output = run_study(args.reference_run.resolve(), args.portable_reference.resolve(), args.output_dir.resolve(),
-                           tuple(args.positive_weights), tuple(args.methods))
+                           weights, tuple(args.methods), stratify_batches=args.stratified_batches)
     except (OSError, KeyError, ValueError) as error:
-        parser.exit(2, f"Weighted BCE study failed. {error}\n")
-    print(f"Weighted BCE comparison saved to {output / 'comparison.csv'}.")
+        parser.exit(2, f"{study_name} study failed. {error}\n")
+    print(f"{study_name} comparison saved to {output / 'comparison.csv'}.")
 
 
 if __name__ == "__main__":

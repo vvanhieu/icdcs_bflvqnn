@@ -27,7 +27,7 @@ def snapshot(model: torch.nn.Module) -> dict:
 
 def train_case(
     output: Path, config: Config, beats: Observations, schedule: list[list[int]], device: torch.device, *,
-    positive_weight: float | None = None,
+    positive_weight: float | None = None, stratify_batches: bool = False,
 ) -> tuple[dict, list[dict]]:
     if len(config.methods) != 1 or config.methods[0] not in VQNN_METHODS:
         raise ValueError("An encoding trial requires exactly one quantum method.")
@@ -39,10 +39,15 @@ def train_case(
         raise ValueError("The trial budget and archived client schedule disagree.")
     update = update_model
     objective = None
+    if stratify_batches:
+        if positive_weight not in (None, 1.0):
+            raise ValueError("Use standard BCE for the stratified minibatch comparison.")
+        positive_weight = 1.0
     if positive_weight is not None:
         validate_positive_weight(positive_weight)
-        update = partial(update_weighted_quantum, positive_weight=positive_weight)
-        objective = {"loss": "weighted_bce_with_logits", "positive_weight": positive_weight,
+        update = partial(update_weighted_quantum, positive_weight=positive_weight, stratify_batches=stratify_batches)
+        objective = {"loss": "binary_cross_entropy_with_logits" if stratify_batches else "weighted_bce_with_logits",
+                     "positive_weight": positive_weight, "batch_order": "stratified" if stratify_batches else "shuffle",
                      "negative_weight": 1.0, "reduction": "mean", "kl_weight": config.kl_weight if bayesian else 0.0}
 
     output.mkdir(parents=True)

@@ -119,6 +119,19 @@ The weighted loss multiplies the abnormal-beat term by the selected global weigh
 
 `comparison.csv` includes the saved controls and new trials. `paired_differences.csv` gives the change in validation AP, recall, precision and probability scores for each trial. The training-only `imbalance_audit.csv`, `client_class_distribution.csv` and `round_class_exposure.csv` record the class counts. Each new case saves `training_objective.json`, `batch_class_distribution.csv`, `history.csv` and both checkpoints. The batch report includes class counts, weighted and unweighted BCE and the KL contribution.
 
+## Within-client stratified minibatches
+
+The seed-45 audit found 586 batches without abnormal beats among 3,455 local updates. Client 5 has 203 abnormal beats for 223 batches each time it participates. With the original schedule and one visit per training beat, 60 batches across its three local epochs must contain only normal beats.
+
+Use the saved three-round half-angle control and portable reference from the preceding commands. `--stratified-batches` runs standard BCE for FedAvg-VQNN and Gaussian FedUAB-VQNN. Each local epoch shuffles class members and spreads the abnormal beats across as many existing batches as possible. Each local training row appears once. The archived client schedule, batch sizes, optimizer and Gaussian KL settings come from the control.
+
+```powershell
+$Out = Join-Path $Project 'results\stratified-bce'
+uv run --locked --extra qiskit --python 3.12 python -u -m feduab_ecg.vqnn_weighted_bce --reference-run "$Control" --portable-reference "$Ref" --output-dir "$Out" --stratified-batches --methods fedavg_vqnn feduab_vqnn
+```
+
+Read `paired_differences.csv` for AP and calibration changes, zero-abnormal batch counts, and false positives at the control's validation recall. The runner replays the original batch ordering to count control batches and checks every observed trial client epoch against its archived class totals and batch sizes. Compare both achieved recalls when scores tie. `comparison.csv` includes the checkpoint metrics and total training visits. `learning_curves.csv` records validation AP each round for both conditions. All reported model scores are on MIT-BIH validation.
+
 ## Pilot comparison
 
 | Condition | Mapping |
