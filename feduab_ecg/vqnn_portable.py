@@ -4,6 +4,7 @@ import argparse
 from hashlib import sha256
 import json
 from pathlib import Path
+from shutil import rmtree
 from zipfile import ZIP_DEFLATED, ZipFile
 
 from .config import Config
@@ -17,7 +18,39 @@ MANIFEST = "portable_reference.json"
 SOURCE_FILES = (*RUN_FILES, "circuit.json")
 
 
-def export_reference(study_dir: Path, source: Path, output: Path) -> None:
+def checked_contents(entry: dict[str, str]) -> bytes:
+    contents = Path(entry["path"]).read_bytes()
+    if sha256(contents).hexdigest() != entry["sha256"]:
+        raise ValueError(f"A reference file differs from its archived checksum at {entry['path']}.")
+    return contents
+
+
+def write_folder(output: Path, files: dict, manifest: bytes) -> None:
+    output.mkdir()
+    try:
+        for name, entry in files.items():
+            destination = output / name
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            destination.write_bytes(checked_contents(entry))
+        (output / MANIFEST).write_bytes(manifest)
+    except (Exception, KeyboardInterrupt):
+        rmtree(output)
+        raise
+
+
+def write_zip(output: Path, files: dict, manifest: bytes) -> None:
+    stream = output.open("xb")
+    try:
+        with stream, ZipFile(stream, "w", compression=ZIP_DEFLATED) as archive:
+            for name, entry in files.items():
+                archive.writestr(name, checked_contents(entry))
+            archive.writestr(MANIFEST, manifest)
+    except (Exception, KeyboardInterrupt):
+        output.unlink(missing_ok=True)
+        raise
+
+
+def export_reference(study_dir: Path, source: Path, output: Path, *, folder: bool = False) -> None:
     quantum = audit_quantum(source)
     classic = audit_classical(source, study_dir, (), ())
     config = Config.load(source / "config.json")
@@ -52,19 +85,12 @@ def export_reference(study_dir: Path, source: Path, output: Path) -> None:
     }
     protected = (study_dir, data_dir, *(Path(path) for path in classic["protected_directories"]))
     if any(output.is_relative_to(path) for path in protected):
-        raise ValueError("Choose a new ZIP path outside the original study, datasets and archived runs.")
-    stream = output.open("xb")
-    try:
-        with stream, ZipFile(stream, "w", compression=ZIP_DEFLATED) as archive:
-            for name, entry in files.items():
-                contents = Path(entry["path"]).read_bytes()
-                if sha256(contents).hexdigest() != entry["sha256"]:
-                    raise ValueError(f"A reference file differs from its archived checksum at {entry['path']}.")
-                archive.writestr(name, contents)
-            archive.writestr(MANIFEST, json.dumps(metadata, indent=2, allow_nan=False) + "\n")
-    except (Exception, KeyboardInterrupt):
-        output.unlink(missing_ok=True)
-        raise
+        raise ValueError("Choose a new export path outside the original study, datasets and archived runs.")
+    manifest = (json.dumps(metadata, indent=2, allow_nan=False) + "\n").encode("utf-8")
+    if folder:
+        write_folder(output, files, manifest)
+    else:
+        write_zip(output, files, manifest)
     print(f"Verified {metadata['original_files_verified']} original reference files for seeds {', '.join(map(str, seeds))}.")
 
 
@@ -86,11 +112,14 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--study-dir", type=Path, required=True)
     parser.add_argument("--quantum-reference", type=Path, required=True)
-    parser.add_argument("--output", type=Path, required=True, help="New ZIP file to transfer.")
+    destinations = parser.add_mutually_exclusive_group(required=True)
+    destinations.add_argument("--output", type=Path, help="New ZIP file to transfer.")
+    destinations.add_argument("--output-dir", type=Path, help="New reference folder to transfer.")
     args = parser.parse_args()
-    output = args.output.expanduser().resolve()
+    output = (args.output_dir or args.output).expanduser().resolve()
     try:
-        export_reference(args.study_dir.resolve(), args.quantum_reference.resolve(), output)
+        export_reference(args.study_dir.resolve(), args.quantum_reference.resolve(), output,
+                         folder=args.output_dir is not None)
     except (OSError, KeyError, ValueError) as error:
         parser.exit(2, f"Portable reference export failed. {error}\n")
     print(f"Portable reference saved to {output}")
