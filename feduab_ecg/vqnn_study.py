@@ -40,7 +40,10 @@ def save_scores(output: Path, rows: list[dict]) -> None:
 def run_study(study_dir: Path, profile: str, requested_seeds: list[int] | None, smoke: bool,
               external: bool, output_root: Path | None, *, rounds: int | None = None,
               validation_only: bool = False, central_epochs: int | None = None,
-              matched_passes: int | None = None, angle_mapping: str = "pi_times_tanh") -> Path:
+              matched_passes: int | None = None, angle_mapping: str = "pi_times_tanh",
+              local_epochs: int | None = None) -> Path:
+    if local_epochs is not None and local_epochs < 1:
+        raise ValueError("Local epochs must be positive.")
     if rounds is not None and rounds < 1:
         raise ValueError("Choose at least one federated round.")
     if central_epochs is not None and (central_epochs < 1 or rounds is not None):
@@ -100,6 +103,8 @@ def run_study(study_dir: Path, profile: str, requested_seeds: list[int] | None, 
             config = replace(config, rounds=1, local_epochs=1, train_mc_samples=1, eval_mc_samples=4)
         if rounds is not None:
             config = replace(config, rounds=rounds)
+        if local_epochs is not None:
+            config = replace(config, local_epochs=local_epochs)
         if matched:
             config = replace(config, rounds=matched_passes, central_epochs=matched_passes, local_epochs=1)
             budget = f"{matched_passes} training passes per method"
@@ -162,6 +167,8 @@ def main() -> None:
     parser.add_argument("--profile", choices=VQNN_PROFILES, default="q6-l4")
     parser.add_argument("--angle-mapping", choices=ANGLE_MAPPINGS, default="pi_times_tanh")
     parser.add_argument("--seeds", type=int, nargs="+")
+    parser.add_argument("--local-epochs", type=int,
+                        help="Override local epochs per selected client.")
     parser.add_argument("--smoke", action="store_true", help="Use a short budget on the saved MIT-BIH split.")
     budget = parser.add_mutually_exclusive_group()
     budget.add_argument("--rounds", type=int, help="Override the round budget using a prefix of the saved schedule.")
@@ -177,7 +184,8 @@ def main() -> None:
         output = run_study(args.study_dir.resolve(), args.profile, args.seeds, args.smoke,
                            args.external, args.output_dir.resolve() if args.output_dir else None,
                            rounds=args.rounds, validation_only=args.validation_only, central_epochs=args.central_epochs,
-                           matched_passes=args.matched_passes, angle_mapping=args.angle_mapping)
+                           matched_passes=args.matched_passes, angle_mapping=args.angle_mapping,
+                       local_epochs=args.local_epochs)
     except (OSError, ValueError, KeyError) as error:
         parser.exit(2, f"VQNN study failed. {error}\n")
     print(f"VQNN comparison saved to {output / 'summary.csv'}")
