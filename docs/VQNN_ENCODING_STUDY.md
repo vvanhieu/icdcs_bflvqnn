@@ -83,16 +83,16 @@ uv run --locked --extra qiskit --python 3.12 python -m feduab_ecg.vqnn_encoding_
 
 To audit all five seeds, add the three earlier run folders to `--runs`. The seed-42 archive extracts to `vqnn-encoding-seed42`. The Mac run IDs for seeds 43 and 44 are `20261205T081735Z-23746f11` and `20261205T083021Z-2e97c0b7` under `results/r-sample-study/vqnn/quantum-only/encoding`. The audit requires unique seeds and compares protocol settings, code hashes, split and client membership, recording fingerprints and fitted transforms. Floating transform statistics can differ by relative tolerance `1e-6` and absolute tolerance `1e-8` to account for platform roundoff. Inspect `audit.json` for the verified seeds and `summary.csv` and `paired_differences.csv` for mean, sample standard deviation and per-seed changes.
 
-## Longer half-angle run for seed 45
+## Three-step half-angle run for seed 45
 
-The short pilot defaults are `--central-epochs 1 --federated-rounds 2 --local-epochs 1` and all three angle mappings. The longer run selects `half_pi_times_tanh` and uses standard BCE, the same AdamW settings, Gaussian parameters, KL coefficient and posterior draws. Each federated round takes one local epoch on each of the five selected clients. The runner checks every requested schedule against the archive before feature preparation or training.
+The short pilot defaults are `--central-epochs 1 --federated-rounds 2 --local-epochs 1` and all three angle mappings. For the seed-45 follow-up, select `half_pi_times_tanh` and train for three centralized epochs or three federated rounds. The run uses standard BCE, the same AdamW settings, Gaussian parameters, KL coefficient and posterior draws. Each federated round takes one local epoch on each of the five selected clients. The runner checks every requested schedule against the archive before feature preparation or training.
 
 ```powershell
-$Long = Join-Path $Project 'results\encoding-long'
+$Long = Join-Path $Project 'results\encoding-long\seed45-3-epochs-3-rounds'
 $TrialArgs = @('run', '--locked', '--extra', 'qiskit', '--python', '3.12', 'python', '-u',
     '-m', 'feduab_ecg.vqnn_encoding', '--portable-reference', $Ref, '--seeds', '45',
-    '--angle-mapping', 'half_pi_times_tanh', '--central-epochs', '15',
-    '--federated-rounds', '15', '--local-epochs', '1')
+    '--angle-mapping', 'half_pi_times_tanh', '--central-epochs', '3',
+    '--federated-rounds', '3', '--local-epochs', '1')
 uv @TrialArgs --output-dir (Join-Path $Long 'preflight') --audit-only
 if ($LASTEXITCODE -ne 0) { throw 'The archived schedule check failed' }
 uv @TrialArgs --output-dir $Long
