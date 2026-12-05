@@ -4,7 +4,7 @@ import argparse
 from dataclasses import replace
 from pathlib import Path
 
-from .config import Config
+from .config import Config, VQNN_BACKENDS
 from .data import DATASET_DIRECTORIES, EXTERNAL_DATASETS, OFFICIAL_DATASETS, RELEASE_RECORD_COUNTS, resolve_dataset_folder
 from .experiment import run
 from .external import cohort_paths, validate_saved_run
@@ -22,6 +22,7 @@ def main() -> None:
     parser.add_argument("--external", nargs="+", choices=EXTERNAL_DATASETS,
                         help="External cohorts to include. For --validate-run and --check-data the default is both.")
     parser.add_argument("--output-dir", type=Path, default=Path("results"), help="Root for training results.")
+    parser.add_argument("--vqnn-backend", choices=VQNN_BACKENDS, help="Select the circuit backend for a training config.")
     args = parser.parse_args()
     overrides = {dataset: path for dataset in OFFICIAL_DATASETS
                  if (path := getattr(args, f"{dataset}_dir")) is not None}
@@ -32,6 +33,8 @@ def main() -> None:
                          {"mitdb", *external} if args.check_data else set(OFFICIAL_DATASETS))
     if unused := overrides.keys() - allowed_overrides:
         parser.error(f"Folder overrides must name selected datasets. Unused {', '.join(sorted(unused))}.")
+    if args.vqnn_backend and args.config is None:
+        parser.error("--vqnn-backend requires --config.")
     try:
         if args.check_data:
             failures = []
@@ -53,6 +56,8 @@ def main() -> None:
             return
 
         config = Config.load(args.config)
+        if args.vqnn_backend:
+            config = replace(config, vqnn_backend=args.vqnn_backend)
         if external and config.dataset != "mitdb":
             raise ValueError("Whole-cohort external scoring with --config requires dataset=mitdb.")
         selected = {config.dataset, *external}

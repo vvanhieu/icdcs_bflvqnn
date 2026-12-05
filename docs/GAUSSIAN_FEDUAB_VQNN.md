@@ -11,7 +11,7 @@ The circuit takes two ranked ECG features per qubit through `RY` and `RZ`, with 
 | `q4-l2` | 8 | 2 | 22 | 10 | 66 |
 | `q6-l4` | 12 | 4 | 68 | 21 | 180 |
 
-The paper’s Table 1 reports 98 circuit parameters for Q6–L4. This implementation assigns two local angles per wire and one `RZZ` angle per adjacent pair per layer, for 68 circuit angles in Q6–L4. The simulator evaluates ideal statevectors with batched PyTorch operations and exact expectations. The code differentiates those operations with PyTorch autograd.
+The paper’s Table 1 reports 98 circuit parameters for Q6–L4. This implementation assigns two local angles per wire and one `RZZ` angle per adjacent pair per layer, for 68 circuit angles in Q6–L4. The original benchmark evaluates ideal statevectors and exact expectations with batched PyTorch operations.
 
 The matched study starts from the saved 14-feature transform and ranked feature pool. The ranking adapts the paper’s 0.50 mutual information, 0.30 ANOVA F and 0.20 variance weighting to those features. It uses binned mutual information, training medians and interquartile ranges, and the bounded mapping `π × tanh(scaled feature)`. Training beats supply all fitted values. `transform.json` records the selected names, ordering, scales and ranking details. Each circuit and its classical control receives the same transformed inputs.
 
@@ -27,6 +27,29 @@ The matched study starts from the saved 14-feature transform and ranked feature 
 Gaussian FedUAB-VQNN learns means and softplus scales for circuit angles, readout weights and bias. The broadcast posterior initializes each client and supplies its fixed KL prior for the round. The local objective uses Monte Carlo logistic loss plus the weighted Gaussian KL. The server uses the existing sample-count-weighted Gaussian conflation. A predictive draw samples one model for all evaluation beats. Saved probabilities average the sampled sigmoid probabilities and supply aleatoric and epistemic variances, predictive entropy and mutual information.
 
 The matched study applies AdamW at learning rate `0.001`, weight decay `0.0001` and gradient clipping at norm `1.0` to all four methods. It selects checkpoints by MIT-BIH validation AP and then selects a cutoff by balanced accuracy on the 201-point MIT-BIH validation grid from the paper. The cutoff and preprocessing apply to held-out and external predictions. Existing classical configurations retain their own optimizer and cutoff settings.
+
+## Qiskit Aer execution and circuit diagrams
+
+With `qiskit_aer` selected, Aer evaluates the parameterized circuit for every minibatch and posterior draw on CPU. The readout uses exact statevector probabilities to compute the same Z and ZZ expectations. PyTorch differentiates the equivalent gates and trains the classical and Gaussian parameters. The backend is saved in `config.json`, and `circuit.json` records the simulator and gradient backends and the Qiskit package versions. Saved runs without a backend field replay with the original PyTorch simulator.
+
+From the repository root, generate both profiles and run a synthetic check.
+
+```sh
+uv run --locked --extra qiskit --python 3.12 python -m feduab_ecg.vqnn_circuits \
+  --output-dir circuit-diagrams
+
+uv run --locked --extra qiskit --python 3.12 python -m feduab_ecg \
+  --config configs/vqnn-smoke.json --vqnn-backend qiskit_aer --output-dir results/qiskit-smoke
+```
+
+The export uses the executable gate builder to draw each layer and save PNG, PDF and QPY files. `circuits.json` records gate counts, parameter indexing and the order of the readout expectations. [Q4–L2 diagram](circuits/q4-l2.pdf) · [Q6–L4 diagram](circuits/q6-l4.pdf)
+
+To run the main Q6–L4 profile on the archived MIT-BIH split, select the Qiskit backend in the study command.
+
+```sh
+uv run --locked --extra qiskit --python 3.12 python -m feduab_ecg.vqnn_study \
+  --study-dir "$STUDY" --profile q6-l4 --backend qiskit_aer --seeds 42 --smoke --validation-only
+```
 
 ## Run the first comparison
 

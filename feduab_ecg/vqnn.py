@@ -65,9 +65,9 @@ class DenseAngleCircuit(nn.Module):
 
 
 class DenseAngleVQNN(nn.Module):
-    def __init__(self, qubits: int, layers: int, reupload: bool = True):
+    def __init__(self, qubits: int, layers: int, reupload: bool = True, *, circuit: DenseAngleCircuit | None = None):
         super().__init__()
-        self.circuit = DenseAngleCircuit(qubits, layers, reupload)
+        self.circuit = circuit if circuit is not None else DenseAngleCircuit(qubits, layers, reupload)
         self.rotations = nn.Parameter(torch.empty(layers, qubits, 2).uniform_(-0.1, 0.1))
         self.couplings = nn.Parameter(torch.empty(layers, qubits - 1).uniform_(-0.1, 0.1))
         self.readout = nn.Linear(self.circuit.output_size, 1)

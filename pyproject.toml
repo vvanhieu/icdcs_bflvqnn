@@ -13,6 +13,14 @@ dependencies = [
     "wfdb>=4.3,<5",
 ]
 
+[project.optional-dependencies]
+qiskit = [
+    "matplotlib>=3.8,<4",
+    "pylatexenc>=2,<3",
+    "qiskit>=2.6,<3",
+    "qiskit-aer>=0.18,<0.19",
+]
+
 [tool.uv]
 # The package-index TLS connection uses the cloud machine's installed trust store.
 system-certs = true

@@ -9,6 +9,7 @@ from pathlib import Path
 METHODS = ("logistic", "random_forest", "mlp", "fedavg", "fedprox", "feduab")
 VQNN_METHODS = ("vqnn", "gaussian_vqnn", "fedavg_vqnn", "feduab_vqnn")
 VQNN_PROFILES = {"q4-l2": (4, 2), "q6-l4": (6, 4)}
+VQNN_BACKENDS = ("torch_statevector", "qiskit_aer")
 ANGLE_MAPPINGS = ("pi_times_tanh", "half_pi_times_tanh", "clipped_linear")
 FEDERATED = frozenset(("fedavg", "fedprox", "feduab", "fedavg_vqnn", "feduab_vqnn"))
 BAYESIAN = frozenset(("feduab", "gaussian_vqnn", "feduab_vqnn"))
@@ -63,6 +64,7 @@ class Config:
     vqnn_profile: str | None = None
     vqnn_reupload: bool = True
     vqnn_angle_mapping: str = "pi_times_tanh"
+    vqnn_backend: str = "torch_statevector"
     optimizer: str = "sgd"
     persist_central_optimizer: bool = False
     weight_decay: float = 0.0
@@ -140,6 +142,10 @@ class Config:
             raise ValueError("vqnn_reupload must be true or false.")
         if self.vqnn_angle_mapping not in ANGLE_MAPPINGS:
             raise ValueError(f"vqnn_angle_mapping must be one of {', '.join(ANGLE_MAPPINGS)}.")
+        if self.vqnn_backend not in VQNN_BACKENDS:
+            raise ValueError(f"vqnn_backend must be one of {', '.join(VQNN_BACKENDS)}.")
+        if self.vqnn_backend == "qiskit_aer" and self.device != "cpu":
+            raise ValueError("Set device to cpu for Qiskit Aer execution.")
         if self.optimizer not in ("sgd", "adamw"):
             raise ValueError("optimizer must be sgd or adamw.")
         if type(self.persist_central_optimizer) is not bool:

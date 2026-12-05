@@ -40,7 +40,12 @@ def make_neural_model(method: str, inputs: int, config: Config, device: torch.de
         qubits, layers = VQNN_PROFILES[config.vqnn_profile]
         if inputs != 2 * qubits:
             raise ValueError(f"{config.vqnn_profile} needs {2 * qubits} Dense-Angle inputs.")
-        model = DenseAngleVQNN(qubits, layers, config.vqnn_reupload)
+        circuit = None
+        if config.vqnn_backend == "qiskit_aer":
+            from .vqnn_qiskit import QiskitDenseAngleCircuit
+
+            circuit = QiskitDenseAngleCircuit(qubits, layers, config.vqnn_reupload, config.cpu_threads)
+        model = DenseAngleVQNN(qubits, layers, config.vqnn_reupload, circuit=circuit)
         if method in BAYESIAN:
             model = GaussianVQNN(model, config.initial_variance, config.variance_reduction)
         return model.to(device)

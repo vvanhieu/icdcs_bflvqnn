@@ -208,12 +208,19 @@ def execute(config: Config, device: torch.device, run_dir: Path, *, reference: d
     if config.vqnn_profile is not None:
         qubits, layers = VQNN_PROFILES[config.vqnn_profile]
         print(f"{config.vqnn_profile} using {observations.features.shape[1]} shared Dense-Angle inputs", flush=True)
-        write_json(run_dir / "circuit.json", {
-            "backend": "torch_statevector", "qubits": qubits, "layers": layers,
+        circuit = {
+            "backend": config.vqnn_backend, "gradient_backend": "torch_autograd", "qubits": qubits, "layers": layers,
             "reupload": config.vqnn_reupload, "entanglement": "nearest-neighbor CZ and trainable RZZ",
             "quantum_parameters": layers * (3 * qubits - 1),
             "z_zz_observables": qubits * (qubits + 1) // 2, "shots": None,
-        })
+        }
+        if config.vqnn_backend == "qiskit_aer" and set(config.methods).intersection(VQNN_METHODS):
+            from .vqnn_qiskit import simulator
+
+            simulator(qubits, layers, config.vqnn_reupload, config.cpu_threads)
+            circuit["packages"] = {name: version(name) for name in ("qiskit", "qiskit-aer")}
+            print("Quantum backend Qiskit Aer exact statevector with PyTorch gradients", flush=True)
+        write_json(run_dir / "circuit.json", circuit)
     features = torch.from_numpy(observations.features).to(device)
     labels = torch.as_tensor(observations.labels, dtype=torch.float32, device=device)
     train = observations.splits["train"]

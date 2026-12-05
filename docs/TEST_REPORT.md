@@ -62,6 +62,8 @@ The KL confirmation workflow ran both settings on seed 43 using the generated fu
 
 The held-out workflow reused the saved seed-42 and seed-43 pairs and trained the missing seed-44 pair on the generated Q6–L4 fixture. It scored all six checkpoints on the same held-out beats, with the saved validation cutoffs and 30 posterior draws per checkpoint. Tests checked the completion marker and the held-out observation IDs and decisions. [Held-out command](GAUSSIAN_FEDUAB_VQNN.md#evaluate-the-saved-kl-pairs-on-held-out-mit-bih)
 
+Qiskit Aer passed the Q4–L2 synthetic run and the Q6–L4 matched pilot on generated WFDB. Both Qiskit profiles agreed with the PyTorch expectations to within `1e-12` on double-precision probes. Finite differences of the Aer output agreed with the PyTorch gradients. A Q6–L4 checkpoint replay on 17,722 real MIT-BIH validation beats differed by at most `1.87e-7` in predictive probability with four posterior draws. Both simulators gave validation AP 0.0665 at four decimals. [Qiskit commands and diagrams](GAUSSIAN_FEDUAB_VQNN.md#qiskit-aer-execution-and-circuit-diagrams)
+
 ## Synthetic ECG run
 
 The run processed 478 eligible beats from 14 generated recordings in 13 groups. The train, validation and test splits contained 341, 62 and 75 beats. Four training clients shared the same schedule across two federated rounds.
