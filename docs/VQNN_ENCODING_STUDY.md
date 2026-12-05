@@ -30,6 +30,49 @@ This block uses the completed 100-round full-angle Q6–L4 run as the source of 
 )
 ```
 
+## Continue the same pilot on a Windows PC
+
+Use the repository in a local VS Code window and a PowerShell terminal on 64-bit Windows. GitHub supplies the code and dependency lock. Transfer the MIT-BIH recordings and archived experiment inputs from the Mac in a separate ZIP.
+
+In the Mac terminal, export the reference from the same study and full-angle run. The exporter verifies the original archives and packages the MIT-BIH recording files, split, feature transform and client schedules. It saves the classical audit metadata for provenance.
+
+```zsh
+(
+  set -e
+  PROJECT="$HOME/Documents/ICDCS2027/BFL-VQNN/FedUAB-main-ECG-v0.3"
+  STUDY="$PROJECT/results/r-sample-study"
+  CODE="$(dirname "$PROJECT")/FedUAB-study-v0.4"
+  QREF="$STUDY/vqnn/q6-l4/full-angle-100-rounds/20261203T043153Z-f6925864/mitdb/20261203T043153Z-88d9232e"
+  git -C "$CODE" fetch origin main
+  WORK="$(mktemp -d "$(dirname "$PROJECT")/FedUAB-export.XXXXXX")"
+  git -C "$CODE" worktree add --detach "$WORK" origin/main
+  cd "$WORK"
+  unset VIRTUAL_ENV
+  uv run --locked --python 3.12 python -m feduab_ecg.vqnn_portable \
+    --study-dir "$STUDY" --quantum-reference "$QREF" \
+    --output "$HOME/Desktop/FedUAB-PC-reference.zip"
+)
+```
+
+Copy `FedUAB-PC-reference.zip` to the Windows `Downloads` folder. With Git and uv installed, run these commands in Windows PowerShell to open the GitHub checkout in VS Code.
+
+```powershell
+git clone https://github.com/vvanhieu/icdcs_bflvqnn.git "$HOME\icdcs_bflvqnn"
+code "$HOME\icdcs_bflvqnn"
+```
+
+Open a PowerShell terminal in VS Code and run the seed-45 and seed-46 pilots. The output includes a separate timestamped run directory with `status.json`, `per_seed.csv`, `paired_differences.csv` and `figures/`.
+
+```powershell
+Set-Location "$HOME\icdcs_bflvqnn"
+$Ref = "$HOME\FedUAB-PC-reference"
+$Out = "$HOME\FedUAB-results\encoding"
+Expand-Archive -LiteralPath "$HOME\Downloads\FedUAB-PC-reference.zip" -DestinationPath $Ref -ErrorAction Stop
+uv run --locked --extra qiskit --python 3.12 python -u -m feduab_ecg.vqnn_encoding --portable-reference "$Ref" --output-dir "$Out" --seeds 45 46
+```
+
+`reference_audit.json` reports the number of transferred files verified on the PC and the count of original reference files verified during export. The experiment rechecks the archived MIT-BIH split and client membership before training. Training reports record the platform so the seed comparisons can account for numerical differences across machines.
+
 ## Pilot comparison
 
 | Condition | Mapping |

@@ -5,7 +5,7 @@ from pathlib import Path
 from .config import METHODS, TABULAR, Config, VQNN_METHODS
 from .data import sha256_file
 from .operating_point import study_runs
-from .reference import REFERENCE_FILE, capture, file_reference
+from .reference import REFERENCE_FILE, capture, file_reference, pinned_json
 from .study import completed, read_json
 
 
@@ -114,3 +114,24 @@ def audit_quantum(run: Path) -> dict:
     artifacts["evaluation_split"] = read_json(run / "status.json").get("evaluation_split", "test")
     artifacts["files"].append(file_reference(run / "circuit.json"))
     return artifacts
+
+
+def archived_schedules(source: Path, classic: dict, config: Config, seeds: tuple[int, ...]) -> dict:
+    clients = read_json(source / "clients.json")
+    archive = classic["canonical_reference"]
+    if not seeds or len(set(seeds)) != len(seeds):
+        raise ValueError("Choose distinct training seeds.")
+    if archive is None:
+        if seeds != (config.seed,):
+            raise ValueError("Supply --study-dir with the archived client schedule for additional training seeds.")
+        return {str(config.seed): file_reference(source / "clients.json")}
+
+    if archive["observation_splits"]["sha256"] != sha256_file(source / "observation_splits.csv"):
+        raise ValueError("The archived classical and quantum splits or client assignments disagree.")
+    source_clients = archive["runs"][str(config.seed)]["clients"]
+    original = pinned_json(source_clients)
+    if clients["clients"] != original["clients"] or clients["schedule"] != original["schedule"][:config.rounds]:
+        raise ValueError("The quantum reference used a different archived client schedule.")
+    if set(seeds) - set(archive["training_seeds"]):
+        raise ValueError("Choose training seeds with saved schedules in the classical archive.")
+    return {str(seed): archive["runs"][str(seed)]["clients"] for seed in seeds}

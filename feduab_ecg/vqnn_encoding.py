@@ -14,7 +14,8 @@ from .reference import file_reference, pinned_json
 from .study import read_json
 from .vqnn_diagnostics import prepared_angles
 from .vqnn_encoding_trial import METRICS, train_case
-from .vqnn_reference import audit_classical, audit_quantum, classical_files, verify_files
+from .vqnn_portable import MANIFEST, load_bundle
+from .vqnn_reference import archived_schedules, audit_classical, audit_quantum, classical_files, verify_files
 
 
 PROFILE = "q6-l4"
@@ -25,27 +26,6 @@ EVALUATION_DRAWS = 4
 REPORT_METRICS = ("training_average_precision", "final_validation_average_precision", *(
     f"validation_{metric}" for metric in METRICS
 ))
-
-
-def archived_schedules(source: Path, classic: dict, config: Config, seeds: tuple[int, ...]) -> dict:
-    clients = read_json(source / "clients.json")
-    archive = classic["canonical_reference"]
-    if not seeds or len(set(seeds)) != len(seeds):
-        raise ValueError("Choose distinct training seeds.")
-    if archive is None:
-        if seeds != (config.seed,):
-            raise ValueError("Supply --study-dir with the archived client schedule for additional training seeds.")
-        return {str(config.seed): file_reference(source / "clients.json")}
-
-    if archive["observation_splits"]["sha256"] != sha256_file(source / "observation_splits.csv"):
-        raise ValueError("The archived classical and quantum splits or client assignments disagree.")
-    source_clients = archive["runs"][str(config.seed)]["clients"]
-    original = pinned_json(source_clients)
-    if clients["clients"] != original["clients"] or clients["schedule"] != original["schedule"][:config.rounds]:
-        raise ValueError("The quantum reference used a different archived client schedule.")
-    if set(seeds) - set(archive["training_seeds"]):
-        raise ValueError("Choose training seeds with saved schedules in the classical archive.")
-    return {str(seed): archive["runs"][str(seed)]["clients"] for seed in seeds}
 
 
 def comparison_reports(output: Path, rows: list[dict]) -> None:
@@ -101,29 +81,50 @@ def historical_inventory(source: Path, study_dir: Path | None, extras: tuple[Pat
 
 def run_study(
     source: Path, study_dir: Path | None, reports: tuple[Path, ...], extra_runs: tuple[Path, ...],
-    output_root: Path, seeds: tuple[int, ...] | None, audit_only: bool,
+    output_root: Path, seeds: tuple[int, ...] | None, audit_only: bool, *, portable: bool = False,
 ) -> Path:
-    if study_dir is None and not reports:
-        raise ValueError("Supply --study-dir or an available saved classical benchmark via --classical-report.")
-    quantum = audit_quantum(source)
-    classic = audit_classical(source, study_dir, reports, extra_runs)
-    if any(output_root.is_relative_to(Path(path)) for path in classic["protected_directories"]):
-        raise ValueError("Choose a quantum output directory outside archived training and evaluation runs.")
-    if study_dir is not None and output_root.is_relative_to(study_dir) and not output_root.is_relative_to(study_dir / "vqnn"):
-        raise ValueError("Place quantum outputs under the study's vqnn directory or outside the study.")
+    if portable:
+        if study_dir is not None or reports or extra_runs:
+            raise ValueError("Use the extracted portable reference as the sole archive input.")
+        if output_root.is_relative_to(source):
+            raise ValueError("Choose an output directory outside the extracted portable reference.")
+        bundle, files = load_bundle(source)
+        classic, quantum = bundle["classical_reference"], bundle["quantum_reference"]
+        data_dir = source / "mitdb"
+        source = source / "source"
+        original = replace(Config.load(source / "config.json"), data_dir=str(data_dir))
+        seeds = seeds if seeds is not None else (original.seed,)
+        available = classic["canonical_reference"]["training_seeds"]
+        if not seeds or len(set(seeds)) != len(seeds) or set(seeds) - set(available):
+            raise ValueError(f"Choose distinct training seeds from the copied archive {available}.")
+        schedule_refs = {str(seed): files[f"schedules/{seed}.json"] for seed in seeds}
+        frozen = list(files.values())
+        audit = {"classical_scope": "transferred_reference", "portable_reference": files[MANIFEST],
+                 "original_files_verified_at_export": bundle["original_files_verified"]}
+    else:
+        if study_dir is None and not reports:
+            raise ValueError("Supply --study-dir or an available saved classical benchmark via --classical-report.")
+        quantum = audit_quantum(source)
+        classic = audit_classical(source, study_dir, reports, extra_runs)
+        if any(output_root.is_relative_to(Path(path)) for path in classic["protected_directories"]):
+            raise ValueError("Choose a quantum output directory outside archived training and evaluation runs.")
+        if study_dir is not None and output_root.is_relative_to(study_dir) and not output_root.is_relative_to(study_dir / "vqnn"):
+            raise ValueError("Place quantum outputs under the study's vqnn directory or outside the study.")
 
-    original = Config.load(source / "config.json")
-    seeds = seeds if seeds is not None else (original.seed,)
-    schedule_refs = archived_schedules(source, classic, original, seeds)
+        original = Config.load(source / "config.json")
+        seeds = seeds if seeds is not None else (original.seed,)
+        schedule_refs = archived_schedules(source, classic, original, seeds)
+        frozen = classical_files(classic) + quantum["files"] + list(schedule_refs.values())
+        audit = {"classical_scope": classic["scope"]}
+
+    verify_files(frozen)
+    audit["files_checked"] = len({entry["path"] for entry in frozen})
     output = create_run_directory(output_root)
     print(f"Quantum encoding study directory {output}", flush=True)
     write_json(output / "classical_reference.json", classic)
     write_json(output / "quantum_reference.json", {**quantum, "archived_clients": schedule_refs})
     write_csv(output / "historical_quantum_runs.csv", historical_inventory(source, study_dir, extra_runs))
-    frozen = classical_files(classic) + quantum["files"] + list(schedule_refs.values())
-    verify_files(frozen)
-    write_json(output / "reference_audit.json", {"state": "verified", "classical_scope": classic["scope"],
-                                                "files_checked": len({entry["path"] for entry in frozen})})
+    write_json(output / "reference_audit.json", {"state": "verified", **audit})
     print(f"Read-only reference audit saved to {output / 'classical_reference.json'}", flush=True)
     if audit_only:
         return output
@@ -139,8 +140,7 @@ def run_study(
     except (Exception, KeyboardInterrupt) as error:
         write_json(output / "status.json", {"state": "failed", "error": str(error)})
         raise
-    write_json(output / "reference_audit.json", {"state": "verified_after_training", "classical_scope": classic["scope"],
-                                                "files_checked": len({entry["path"] for entry in frozen})})
+    write_json(output / "reference_audit.json", {"state": "verified_after_training", **audit})
     write_json(output / "status.json", {"state": "completed"})
     return output
 
@@ -234,7 +234,9 @@ def execute(output: Path, source: Path, original: Config, seeds: tuple[int, ...]
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--quantum-reference", type=Path, required=True, help="Saved full-angle Q6–L4 MIT-BIH run directory.")
+    references = parser.add_mutually_exclusive_group(required=True)
+    references.add_argument("--quantum-reference", type=Path, help="Saved full-angle Q6–L4 MIT-BIH run directory.")
+    references.add_argument("--portable-reference", type=Path, help="Folder extracted from a vqnn_portable ZIP.")
     parser.add_argument("--study-dir", type=Path, help="Canonical classical study with the archived schedules and checkpoints.")
     parser.add_argument("--classical-report", type=Path, action="append", default=[], help="Existing read-only benchmark report.")
     parser.add_argument("--classical-run", type=Path, action="append", default=[], help="Additional saved run to audit.")
@@ -244,9 +246,10 @@ def main() -> None:
     args = parser.parse_args()
     try:
         output = run_study(
-            args.quantum_reference.resolve(), args.study_dir.resolve() if args.study_dir else None,
+            (args.portable_reference or args.quantum_reference).resolve(), args.study_dir.resolve() if args.study_dir else None,
             tuple(path.resolve() for path in args.classical_report), tuple(path.resolve() for path in args.classical_run),
             args.output_dir.resolve(), tuple(args.seeds) if args.seeds else None, args.audit_only,
+            portable=args.portable_reference is not None,
         )
     except (OSError, KeyError, ValueError) as error:
         parser.exit(2, f"Quantum encoding study failed. {error}\n")
