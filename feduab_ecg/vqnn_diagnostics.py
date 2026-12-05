@@ -75,10 +75,14 @@ def schedule_for(config: Config, observations: Observations, reference: dict | N
     return schedule
 
 
-def prepared_angles(raw: Observations, profile: str, output: Path) -> dict[str, Observations]:
+def prepared_angles(
+    raw: Observations, profile: str, output: Path, *, selected_features: dict | None = None,
+) -> dict[str, Observations]:
     train = raw.splits["train"]
     names = list(raw.transform["feature_names"])
-    settings = fit_angles(raw.features[train], raw.labels[train], names, profile)
+    settings = selected_features if selected_features is not None else fit_angles(
+        raw.features[train], raw.labels[train], names, profile,
+    )
     variants, distribution = {}, []
     for mapping in ANGLE_MAPPINGS:
         fitted = fit_angle_mapping(settings, raw.features[train], mapping)
