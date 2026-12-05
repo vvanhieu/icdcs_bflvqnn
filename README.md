@@ -4,6 +4,7 @@ Run centralized logistic regression, random forest and an MLP alongside FedAvg, 
 
 ## Downloads
 
+- [FedUAB ECG Windows source with the Qiskit encoding runner](https://github.com/vvanhieu/icdcs_bflvqnn/raw/refs/heads/main/downloads/FedUAB-main-ECG-Windows-ac55777.zip)
 - [FedUAB ECG v0.4 full source and smoke-test results](https://github.com/vvanhieu/icdcs_bflvqnn/raw/refs/heads/main/downloads/FedUAB-main-ECG-v0.4.zip)
 - [Original FedUAB source archive](https://github.com/vvanhieu/icdcs_bflvqnn/raw/refs/heads/main/reference/FedUAB-main.zip)
 
