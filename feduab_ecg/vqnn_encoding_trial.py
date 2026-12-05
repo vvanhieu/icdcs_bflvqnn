@@ -15,6 +15,7 @@ from .experiment import COMPARISON_METRICS, save_evaluation, write_csv, write_js
 from .metrics import balanced_accuracy_threshold, score
 from .models import aggregate
 from .training import derive_seed, make_neural_model, make_optimizer, predict_torch, update_model
+from .vqnn_weighted_update import update_weighted_quantum, validate_positive_weight
 
 
 METRICS = (*COMPARISON_METRICS, "accuracy", "precision")
@@ -25,7 +26,8 @@ def snapshot(model: torch.nn.Module) -> dict:
 
 
 def train_case(
-    output: Path, config: Config, beats: Observations, schedule: list[list[int]], device: torch.device,
+    output: Path, config: Config, beats: Observations, schedule: list[list[int]], device: torch.device, *,
+    positive_weight: float | None = None,
 ) -> tuple[dict, list[dict]]:
     if len(config.methods) != 1 or config.methods[0] not in VQNN_METHODS:
         raise ValueError("An encoding trial requires exactly one quantum method.")
@@ -35,11 +37,20 @@ def train_case(
     federated = method in FEDERATED
     if len(schedule) != (config.rounds if federated else 0):
         raise ValueError("The trial budget and archived client schedule disagree.")
+    update = update_model
+    objective = None
+    if positive_weight is not None:
+        validate_positive_weight(positive_weight)
+        update = partial(update_weighted_quantum, positive_weight=positive_weight)
+        objective = {"loss": "weighted_bce_with_logits", "positive_weight": positive_weight,
+                     "negative_weight": 1.0, "reduction": "mean", "kl_weight": config.kl_weight if bayesian else 0.0}
 
     output.mkdir(parents=True)
     write_json(output / "config.json", asdict(config))
     write_json(output / "transform.json", beats.transform)
     write_json(output / "schedule.json", schedule)
+    if objective is not None:
+        write_json(output / "training_objective.json", objective)
     started = perf_counter()
     train, validation = (beats.splits[split] for split in ("train", "validation"))
     features = torch.from_numpy(beats.features).to(device)
@@ -51,7 +62,7 @@ def train_case(
     central_optimizer = make_optimizer(model, config) if not federated and config.persist_central_optimizer else None
     central_prior = snapshot(model) if bayesian and not federated else None
     evaluation_seed = derive_seed(config.seed, 32)
-    traces, history, client_history = [], [], []
+    traces, history, client_history, batch_classes = [], [], [], []
     best_ap, best_step = -1.0, 0
     total_visits, total_steps = 0, 0
     history_file = output / "history.csv"
@@ -59,6 +70,15 @@ def train_case(
 
     def record(trace: dict, step: int, client: int | None) -> None:
         traces.append({"step": step, "client": client, **trace})
+
+    def record_batch(trace: dict, step: int, client: int | None) -> None:
+        batch_classes.append({"step": step, "client": client, **trace})
+
+    def diagnostics(step: int, client: int | None) -> dict:
+        requested = {"trace": partial(record, step=step, client=client), "trace_interval": 32}
+        if objective is not None:
+            requested["batch_trace"] = partial(record_batch, step=step, client=client)
+        return requested
 
     for step in range(1, (config.rounds if federated else config.central_epochs) + 1):
         start = perf_counter()
@@ -69,9 +89,9 @@ def train_case(
             for client in schedule[step - 1]:
                 local = deepcopy(model)
                 rows = beats.clients[client]
-                loss = update_model(
+                loss = update(
                     local, features, targets, rows, config, config.local_epochs, derive_seed(config.seed, step, client),
-                    prior=prior, trace=partial(record, step=step, client=client), trace_interval=32,
+                    prior=prior, **diagnostics(step, client),
                 )
                 updates.append(local.state_dict())
                 counts.append(len(rows))
@@ -82,13 +102,13 @@ def train_case(
             visits = sum(counts) * config.local_epochs
             payload = 2 * len(counts) * sum(value.numel() * value.element_size() for value in prior.values())
             loss = {key: float(np.average([row[key] for row in losses], weights=counts))
-                    for key in ("train_nll", "train_regularizer")}
+                    for key in losses[0] if key != "optimizer_steps"}
             loss["optimizer_steps"] = sum(row["optimizer_steps"] for row in losses)
         else:
             visits = len(train)
-            loss = update_model(
+            loss = update(
                 model, features, targets, train, config, 1, derive_seed(config.seed, step), prior=central_prior,
-                optimizer=central_optimizer, trace=partial(record, step=step, client=None), trace_interval=32,
+                optimizer=central_optimizer, **diagnostics(step, None),
             )
         training_seconds = perf_counter() - start
         start = perf_counter()
@@ -123,6 +143,7 @@ def train_case(
     training_inference_seconds = perf_counter() - start
     write_csv(output / "client_history.csv", client_history)
     write_csv(output / "batch_trace.csv", traces)
+    write_csv(output / "batch_class_distribution.csv", batch_classes)
 
     draws = config.eval_mc_samples if bayesian else 1
     resources = {

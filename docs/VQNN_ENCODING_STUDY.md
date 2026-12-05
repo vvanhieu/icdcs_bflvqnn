@@ -100,6 +100,25 @@ uv @TrialArgs --output-dir $Long
 
 Each case writes `history.csv` after every step. `model.pt` is selected by validation AP and `final_model.pt` holds the last step. `per_seed.csv` reports AP, precision, recall (`validation_sensitivity`), balanced accuracy, NLL, Brier, ECE, training seconds, optimizer steps and training beat visits. `budget_comparison.csv` reports the best and final AP changes against the same run's short-budget prefix. Each invocation uses a new timestamped directory.
 
+## Matched positive-class weighting for seed 45
+
+The first screen reuses the completed half-angle standard-BCE control and runs positive weights 2 and 4 for FedAvg-VQNN and Gaussian FedUAB-VQNN. The runner takes its seed, training budget, fitted transform and client schedule from the paired control and portable archive. The seed-45 control has three communication rounds and one local epoch per selected client.
+
+From the updated source folder, point `$Project` at the original Windows experiment folder and run the comparison.
+
+```powershell
+$Project = "$HOME\OneDrive\Documents\hieu\FedUAB-main-ECG-Windows-ac55777"
+$Ref = Join-Path $Project 'FedUAB-PC-reference'
+$Control = Join-Path $Project 'results\encoding-long\3afcf8d6ebc87c955e018403b40ea7d44e37cce4\seed45-3-epochs-3-rounds\20261205T183055Z-4936a896'
+$Out = Join-Path $Project 'results\weighted-bce'
+$env:UV_PROJECT_ENVIRONMENT = "$HOME\FedUAB-envs\ac55777"
+uv run --locked --extra qiskit --python 3.12 python -u -m feduab_ecg.vqnn_weighted_bce --reference-run "$Control" --portable-reference "$Ref" --output-dir "$Out" --positive-weights 2 4 --methods fedavg_vqnn feduab_vqnn
+```
+
+The weighted loss multiplies the abnormal-beat term by the selected global weight and takes the mean over the minibatch. The Gaussian update averages weighted BCE across posterior draws and adds the existing KL penalty. Validation uses the original beat distribution, unweighted metrics and validation-selected checkpoints and cutoffs.
+
+`comparison.csv` includes the saved controls and new trials. `paired_differences.csv` gives the change in validation AP, recall, precision and probability scores for each trial. The training-only `imbalance_audit.csv`, `client_class_distribution.csv` and `round_class_exposure.csv` record the class counts. Each new case saves `training_objective.json`, `batch_class_distribution.csv`, `history.csv` and both checkpoints. The batch report includes class counts, weighted and unweighted BCE and the KL contribution.
+
 ## Pilot comparison
 
 | Condition | Mapping |
