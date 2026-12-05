@@ -58,11 +58,15 @@ class PortableReferenceTests(unittest.TestCase):
             transferred = folder / "copied MIT-BIH reference"
             source = transferred / "source"
             source.mkdir(parents=True)
-            config = Config(dataset="mitdb", data_dir="/original/mac/mitdb", vqnn_profile="q6-l4", methods=("vqnn",))
+            config = Config(dataset="mitdb", data_dir="/original/mac/mitdb", vqnn_profile="q6-l4", methods=("vqnn",),
+                            clients=10, clients_per_round=5)
             write_json(source / "config.json", asdict(config))
             schedules = transferred / "schedules"
             schedules.mkdir()
-            write_json(schedules / "45.json", {"clients": [], "schedule": [[0, 1, 2, 3, 4]]})
+            rounds = [[0, 1, 2, 3, 4], [5, 6, 7, 8, 9]]
+            archive = {"clients": [{"client": client} for client in range(10)], "schedule": rounds}
+            write_json(schedules / "45.json", archive)
+            write_json(source / "clients.json", archive)
             before = file_reference(source / "config.json")
             write_json(transferred / MANIFEST, {
                 "schema_version": 1,
@@ -70,13 +74,17 @@ class PortableReferenceTests(unittest.TestCase):
                 "quantum_reference": {"run_dir": "/original/mac/results"},
                 "original_files_verified": 1419,
                 "files": {path.relative_to(transferred).as_posix(): file_reference(path)["sha256"]
-                          for path in (source / "config.json", schedules / "45.json")},
+                          for path in (source / "config.json", source / "clients.json", schedules / "45.json")},
             })
             with patch("feduab_ecg.vqnn_encoding.execute") as execute:
                 output = run_study(transferred, None, (), (), folder / "results", (45,), False, portable=True)
-            _, _, settings, seeds, client_refs, _ = execute.call_args.args
+            _, _, _, settings, chosen_schedules, cases, mappings = execute.call_args.args
             self.assertEqual(Path(settings.data_dir), transferred / "mitdb")
-            self.assertEqual(seeds, (45,))
+            self.assertEqual(chosen_schedules, {45: rounds})
+            self.assertEqual((settings.central_epochs, settings.rounds, settings.local_epochs), (1, 2, 1))
+            self.assertEqual(len(cases), 12)
+            self.assertEqual(len(mappings), 3)
+            client_refs = read_json(output / "quantum_reference.json")["archived_clients"]
             self.assertEqual(client_refs["45"], file_reference(schedules / "45.json"))
             self.assertEqual(before, file_reference(source / "config.json"))
             audit = read_json(output / "reference_audit.json")
@@ -84,6 +92,12 @@ class PortableReferenceTests(unittest.TestCase):
             self.assertEqual(audit["classical_scope"], "transferred_reference")
             self.assertEqual(audit["original_files_verified_at_export"], 1419)
 
+            with patch("feduab_ecg.vqnn_encoding.execute") as execute:
+                with self.assertRaisesRegex(ValueError, "seed 45 has 2 rounds, but 15 were requested"):
+                    run_study(transferred, None, (), (), folder / "long", (45,), False, portable=True,
+                              central_epochs=15, federated_rounds=15, mappings=("half_pi_times_tanh",))
+                execute.assert_not_called()
+            self.assertFalse((folder / "long").exists())
             with self.assertRaisesRegex(ValueError, "outside the extracted portable reference"):
                 run_study(transferred, None, (), (), source, (45,), True, portable=True)
             write_json(schedules / "45.json", {"clients": [], "schedule": [[5, 6, 7, 8, 9]]})

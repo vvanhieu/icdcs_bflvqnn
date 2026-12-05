@@ -69,6 +69,37 @@ For an existing `FedUAB-PC-reference.zip`, extract its contents into the `FedUAB
 
 `reference_audit.json` reports the number of transferred files verified on the PC and the count of original reference files verified during export. The experiment rechecks the archived MIT-BIH split and client membership before training. Training reports record the platform so the seed comparisons can account for numerical differences across machines.
 
+## Audit saved short pilots
+
+Run the audit from a checkout of the new code. Point `$Project` at the existing Windows project containing the saved results. The audit verifies the run status, the expected case inventory, per-case settings, the saved schedules, validation histories, metrics, and both checkpoints. It records source paths, platform and code provenance in the new report. The portable reference supplies the split, recording fingerprints and original schedule for each seed.
+
+```powershell
+$Project = "$HOME\OneDrive\Documents\hieu\FedUAB-main-ECG-Windows-ac55777"
+$Ref = Join-Path $Project 'FedUAB-PC-reference'
+$WinPilot = Join-Path $Project 'results\encoding\20261205T121219Z-0908f9b6'
+$Audit = Join-Path $Project ('reports\encoding_audit_' + (Get-Date -Format 'yyyyMMdd-HHmmss'))
+uv run --locked --extra qiskit --python 3.12 python -m feduab_ecg.vqnn_encoding_audit --runs "$WinPilot" --portable-reference "$Ref" --output-dir "$Audit"
+```
+
+To audit all five seeds, add the three earlier run folders to `--runs`. The seed-42 archive extracts to `vqnn-encoding-seed42`. The Mac run IDs for seeds 43 and 44 are `20261205T081735Z-23746f11` and `20261205T083021Z-2e97c0b7` under `results/r-sample-study/vqnn/quantum-only/encoding`. The audit requires unique seeds and compares protocol settings, code hashes, split and client membership, recording fingerprints and fitted transforms. Floating transform statistics can differ by relative tolerance `1e-6` and absolute tolerance `1e-8` to account for platform roundoff. Inspect `audit.json` for the verified seeds and `summary.csv` and `paired_differences.csv` for mean, sample standard deviation and per-seed changes.
+
+## Longer half-angle run for seed 45
+
+The short pilot defaults are `--central-epochs 1 --federated-rounds 2 --local-epochs 1` and all three angle mappings. The longer run selects `half_pi_times_tanh` and uses standard BCE, the same AdamW settings, Gaussian parameters, KL coefficient and posterior draws. Each federated round takes one local epoch on each of the five selected clients. The runner checks every requested schedule against the archive before feature preparation or training.
+
+```powershell
+$Long = Join-Path $Project 'results\encoding-long'
+$TrialArgs = @('run', '--locked', '--extra', 'qiskit', '--python', '3.12', 'python', '-u',
+    '-m', 'feduab_ecg.vqnn_encoding', '--portable-reference', $Ref, '--seeds', '45',
+    '--angle-mapping', 'half_pi_times_tanh', '--central-epochs', '15',
+    '--federated-rounds', '15', '--local-epochs', '1')
+uv @TrialArgs --output-dir (Join-Path $Long 'preflight') --audit-only
+if ($LASTEXITCODE -ne 0) { throw 'The archived schedule check failed' }
+uv @TrialArgs --output-dir $Long
+```
+
+Each case writes `history.csv` after every step. `model.pt` is selected by validation AP and `final_model.pt` holds the last step. `per_seed.csv` reports AP, precision, recall (`validation_sensitivity`), balanced accuracy, NLL, Brier, ECE, training seconds, optimizer steps and training beat visits. `budget_comparison.csv` reports the best and final AP changes against the same run's short-budget prefix. Each invocation uses a new timestamped directory.
+
 ## Pilot comparison
 
 | Condition | Mapping |

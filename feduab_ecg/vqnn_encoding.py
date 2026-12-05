@@ -1,4 +1,4 @@
-"""Audit the saved references and compare three angle maps on MIT-BIH validation."""
+"""Compare quantum angle mappings and training budgets on MIT-BIH validation."""
 
 import argparse
 from collections import defaultdict
@@ -34,13 +34,13 @@ def comparison_reports(output: Path, rows: list[dict]) -> None:
         groups[row["method"], row["mapping"]].append(row)
     summary, differences = [], []
     for (method, mapping), group in groups.items():
-        baseline = {row["seed"]: row for row in groups[method, ANGLE_MAPPINGS[0]]}
+        baseline = {row["seed"]: row for row in groups.get((method, ANGLE_MAPPINGS[0]), [])}
         for metric in REPORT_METRICS:
             values = [row[metric] for row in group if row[metric] is not None]
             deltas = []
             if mapping != ANGLE_MAPPINGS[0]:
                 for row in group:
-                    reference = baseline[row["seed"]][metric]
+                    reference = baseline.get(row["seed"], {}).get(metric)
                     if reference is not None and row[metric] is not None:
                         delta = row[metric] - reference
                         deltas.append(delta)
@@ -53,6 +53,43 @@ def comparison_reports(output: Path, rows: list[dict]) -> None:
                             "paired_sample_sd": stdev(deltas) if len(deltas) > 1 else None})
     write_csv(output / "summary.csv", summary)
     write_csv(output / "paired_differences.csv", differences)
+
+
+def encoding_config(original: Config, central_epochs: int, federated_rounds: int, local_epochs: int) -> Config:
+    if (original.dataset, original.vqnn_profile, original.clients, original.clients_per_round, original.vqnn_reupload) != (
+        "mitdb", PROFILE, 10, 5, True,
+    ):
+        raise ValueError("Use the MIT-BIH Q6–L4 re-uploading reference with ten clients and five per round.")
+    config = replace(
+        original, methods=VQNN_METHODS, device="cpu", vqnn_backend="qiskit_aer", vqnn_reupload=True,
+        rounds=federated_rounds, local_epochs=local_epochs, central_epochs=central_epochs, batch_size=32,
+        optimizer="adamw", learning_rate=0.001, weight_decay=0.0001, gradient_clip_norm=1.0,
+        train_mc_samples=1, eval_mc_samples=EVALUATION_DRAWS, kl_weight=0.0001, initial_variance=0.01,
+        threshold_selection="balanced_accuracy", persist_central_optimizer=False,
+    )
+    config.validate()
+    return config
+
+
+def training_schedules(source: Path, config: Config, references: dict) -> tuple[dict, dict]:
+    membership = read_json(source / "clients.json")["clients"]
+    schedules, budget = {}, {}
+    for seed, reference in references.items():
+        archive = pinned_json(reference)
+        available = len(archive["schedule"])
+        if available < config.rounds:
+            raise ValueError(f"Archived client schedule for seed {seed} has {available} rounds, "
+                             f"but {config.rounds} were requested.")
+        rounds = archive["schedule"][:config.rounds]
+        if archive["clients"] != membership or any(
+            len(round_) != config.clients_per_round or len(set(round_)) != config.clients_per_round
+            or any(type(client) is not int or not 0 <= client < config.clients for client in round_)
+            for round_ in rounds
+        ):
+            raise ValueError(f"Archived client schedule for seed {seed} has invalid membership or participation.")
+        schedules[int(seed)] = rounds
+        budget[seed] = {"archived_rounds": available, "requested_rounds": config.rounds}
+    return schedules, budget
 
 
 def historical_inventory(source: Path, study_dir: Path | None, extras: tuple[Path, ...]) -> list[dict]:
@@ -82,7 +119,11 @@ def historical_inventory(source: Path, study_dir: Path | None, extras: tuple[Pat
 def run_study(
     source: Path, study_dir: Path | None, reports: tuple[Path, ...], extra_runs: tuple[Path, ...],
     output_root: Path, seeds: tuple[int, ...] | None, audit_only: bool, *, portable: bool = False,
+    central_epochs: int = CENTRAL_EPOCHS, federated_rounds: int = FEDERATED_ROUNDS, local_epochs: int = LOCAL_EPOCHS,
+    mappings: tuple[str, ...] = ANGLE_MAPPINGS,
 ) -> Path:
+    if not mappings or len(set(mappings)) != len(mappings) or set(mappings) - set(ANGLE_MAPPINGS):
+        raise ValueError("Choose distinct supported angle mappings.")
     if portable:
         if study_dir is not None or reports or extra_runs:
             raise ValueError("Use the extracted portable reference as the sole archive input.")
@@ -118,7 +159,10 @@ def run_study(
         audit = {"classical_scope": classic["scope"]}
 
     verify_files(frozen)
+    config = encoding_config(original, central_epochs, federated_rounds, local_epochs)
+    schedules, budget = training_schedules(source, config, schedule_refs)
     audit["files_checked"] = len({entry["path"] for entry in frozen})
+    audit["schedule_rounds"] = budget
     output = create_run_directory(output_root)
     print(f"Quantum encoding study directory {output}", flush=True)
     write_json(output / "classical_reference.json", classic)
@@ -126,16 +170,19 @@ def run_study(
     write_csv(output / "historical_quantum_runs.csv", historical_inventory(source, study_dir, extra_runs))
     write_json(output / "reference_audit.json", {"state": "verified", **audit})
     print(f"Read-only reference audit saved to {output / 'classical_reference.json'}", flush=True)
+    for seed, entry in budget.items():
+        print(f"Seed {seed} archived schedule covers {entry['requested_rounds']} of {entry['archived_rounds']} rounds.",
+              flush=True)
     if audit_only:
         return output
 
     cases = [{"seed": seed, "method": method, "mapping": mapping,
               "checkpoint_directory": f"seed-{seed}/{mapping}/{method}", "status": "pending"}
-             for seed in seeds for mapping in ANGLE_MAPPINGS for method in VQNN_METHODS]
+             for seed in seeds for mapping in mappings for method in VQNN_METHODS]
     write_csv(output / "inventory.csv", cases)
     write_json(output / "status.json", {"state": "running"})
     try:
-        execute(output, source, original, seeds, schedule_refs, cases)
+        execute(output, source, original, config, schedules, cases, mappings)
         verify_files(frozen)
     except (Exception, KeyboardInterrupt) as error:
         write_json(output / "status.json", {"state": "failed", "error": str(error)})
@@ -145,19 +192,13 @@ def run_study(
     return output
 
 
-def execute(output: Path, source: Path, original: Config, seeds: tuple[int, ...], schedule_refs: dict, cases: list[dict]) -> None:
+def execute(output: Path, source: Path, original: Config, config: Config, schedules: dict, cases: list[dict],
+            mappings: tuple[str, ...]) -> None:
     from .vqnn_qiskit import build_circuit
 
-    config = replace(
-        original, methods=VQNN_METHODS, device="cpu", vqnn_backend="qiskit_aer", vqnn_reupload=True,
-        rounds=FEDERATED_ROUNDS, local_epochs=LOCAL_EPOCHS, central_epochs=CENTRAL_EPOCHS, batch_size=32,
-        optimizer="adamw", learning_rate=0.001, weight_decay=0.0001, gradient_clip_norm=1.0,
-        train_mc_samples=1, eval_mc_samples=EVALUATION_DRAWS, kl_weight=0.0001, initial_variance=0.01,
-        threshold_selection="balanced_accuracy", persist_central_optimizer=False,
+    extended = (config.central_epochs, config.rounds, config.local_epochs) != (
+        CENTRAL_EPOCHS, FEDERATED_ROUNDS, LOCAL_EPOCHS,
     )
-    if (original.clients, original.clients_per_round, original.vqnn_reupload) != (10, 5, True):
-        raise ValueError("Use the Q6–L4 re-uploading reference with ten clients and five per round.")
-    config.validate()
     device = setup_device(config)
     packages = environment(device)
     packages["packages"].update({name: version(name) for name in ("qiskit", "qiskit-aer", "matplotlib")})
@@ -165,8 +206,9 @@ def execute(output: Path, source: Path, original: Config, seeds: tuple[int, ...]
     write_json(output / "environment.json", packages)
     quantum_circuit = build_circuit(6, 4)
     write_json(output / "protocol.json", {
-        "stage": "bounded_encoding_pilot", "dataset": "mitdb", "evaluation_split": "validation",
-        "profile": PROFILE, "methods": list(VQNN_METHODS), "mappings": list(ANGLE_MAPPINGS), "seeds": list(seeds),
+        "stage": "extended_encoding_study" if extended else "bounded_encoding_pilot",
+        "dataset": "mitdb", "evaluation_split": "validation", "training_loss": "binary_cross_entropy",
+        "profile": PROFILE, "methods": list(VQNN_METHODS), "mappings": list(mappings), "seeds": list(schedules),
         "checkpoint_selection": "highest validation AP, first step on ties",
         "threshold_selection": "balanced accuracy on MIT-BIH validation",
         "rng": {"initialization": "torch.manual_seed(training_seed)",
@@ -193,20 +235,11 @@ def execute(output: Path, source: Path, original: Config, seeds: tuple[int, ...]
             or read_json(output / "clients.json") != saved_clients):
         raise ValueError("The reconstructed MIT-BIH split or client membership differs from the archive.")
 
-    schedules = {}
-    for seed, artifact in schedule_refs.items():
-        clients = pinned_json(artifact)
-        rounds = clients["schedule"][:FEDERATED_ROUNDS]
-        if clients["clients"] != saved_clients["clients"] or len(rounds) != FEDERATED_ROUNDS or any(
-            len(round_) != 5 or len(set(round_)) != 5 or not set(round_) <= set(range(10)) for round_ in rounds
-        ):
-            raise ValueError(f"The archived client schedule for seed {seed} does not cover the pilot.")
-        schedules[int(seed)] = rounds
     variants = prepared_angles(raw, PROFILE, output, selected_features=dense_angle)
     if variants[ANGLE_MAPPINGS[0]].transform != saved:
         raise ValueError("The full-angle control does not preserve the archived input transform.")
 
-    rows, curves = [], []
+    rows, curves, budget_changes = [], [], []
     for case in cases:
         seed, method, mapping = (case[key] for key in ("seed", "method", "mapping"))
         trial = replace(config, seed=seed, methods=(method,), vqnn_angle_mapping=mapping)
@@ -222,8 +255,20 @@ def execute(output: Path, source: Path, original: Config, seeds: tuple[int, ...]
             raise
         rows.append({**result, "checkpoint_directory": case["checkpoint_directory"]})
         curves.extend({"seed": seed, "method": method, "mapping": mapping, **row} for row in history)
+        if extended and (method not in FEDERATED or config.local_epochs == LOCAL_EPOCHS):
+            prefix = history[:FEDERATED_ROUNDS if method in FEDERATED else CENTRAL_EPOCHS]
+            prefix_ap = max(row["validation_average_precision"] for row in prefix)
+            budget_changes.append({"seed": seed, "method": method, "mapping": mapping,
+                                   "step_unit": result["step_unit"], "prefix_steps": len(prefix),
+                                   "prefix_best_validation_ap": prefix_ap, "best_step": result["best_step"],
+                                   "best_validation_ap": result["validation_average_precision"],
+                                   "final_step": result["final_step"],
+                                   "final_validation_ap": result["final_validation_average_precision"],
+                                   "best_ap_change_vs_prefix": result["validation_average_precision"] - prefix_ap,
+                                   "final_ap_change_vs_prefix": result["final_validation_average_precision"] - prefix_ap})
         write_csv(output / "per_seed.csv", rows)
         write_csv(output / "learning_curves.csv", curves)
+        write_csv(output / "budget_comparison.csv", budget_changes)
         case["status"] = "completed"
         write_csv(output / "inventory.csv", cases)
     comparison_reports(output, rows)
@@ -236,12 +281,16 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     references = parser.add_mutually_exclusive_group(required=True)
     references.add_argument("--quantum-reference", type=Path, help="Saved full-angle Q6–L4 MIT-BIH run directory.")
-    references.add_argument("--portable-reference", type=Path, help="Folder extracted from a vqnn_portable ZIP.")
+    references.add_argument("--portable-reference", type=Path, help="Folder exported by vqnn_portable.")
     parser.add_argument("--study-dir", type=Path, help="Canonical classical study with the archived schedules and checkpoints.")
     parser.add_argument("--classical-report", type=Path, action="append", default=[], help="Existing read-only benchmark report.")
     parser.add_argument("--classical-run", type=Path, action="append", default=[], help="Additional saved run to audit.")
     parser.add_argument("--output-dir", type=Path, required=True, help="Root for a new timestamped quantum study.")
     parser.add_argument("--seeds", type=int, nargs="+", help="The default uses only the quantum reference seed.")
+    parser.add_argument("--angle-mapping", choices=ANGLE_MAPPINGS, help="Train one mapping. The default runs all three.")
+    parser.add_argument("--central-epochs", type=int, default=CENTRAL_EPOCHS)
+    parser.add_argument("--federated-rounds", type=int, default=FEDERATED_ROUNDS)
+    parser.add_argument("--local-epochs", type=int, default=LOCAL_EPOCHS)
     parser.add_argument("--audit-only", action="store_true", help="Verify and record sources without training.")
     args = parser.parse_args()
     try:
@@ -250,6 +299,8 @@ def main() -> None:
             tuple(path.resolve() for path in args.classical_report), tuple(path.resolve() for path in args.classical_run),
             args.output_dir.resolve(), tuple(args.seeds) if args.seeds else None, args.audit_only,
             portable=args.portable_reference is not None,
+            central_epochs=args.central_epochs, federated_rounds=args.federated_rounds, local_epochs=args.local_epochs,
+            mappings=(args.angle_mapping,) if args.angle_mapping else ANGLE_MAPPINGS,
         )
     except (OSError, KeyError, ValueError) as error:
         parser.exit(2, f"Quantum encoding study failed. {error}\n")

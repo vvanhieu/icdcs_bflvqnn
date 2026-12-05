@@ -54,6 +54,8 @@ def train_case(
     traces, history, client_history = [], [], []
     best_ap, best_step = -1.0, 0
     total_visits, total_steps = 0, 0
+    history_file = output / "history.csv"
+    pending_history = output / "history.tmp"
 
     def record(trace: dict, step: int, client: int | None) -> None:
         traces.append({"step": step, "client": client, **trace})
@@ -101,6 +103,8 @@ def train_case(
             "validation_seconds": validation_seconds, "parameter_payload_bytes": payload,
             **{f"validation_{name}": metrics[name] for name in METRICS},
         })
+        write_csv(pending_history, history)
+        pending_history.replace(history_file)
         ap = metrics["average_precision"]
         if ap > best_ap:
             best_ap, best_step = ap, step
@@ -117,7 +121,6 @@ def train_case(
     training_prediction = predict_torch(model, features[train], config, evaluation_seed)
     training, _ = score(beats.labels[train], training_prediction, config.calibration_bins, cutoff)
     training_inference_seconds = perf_counter() - start
-    write_csv(output / "history.csv", history)
     write_csv(output / "client_history.csv", client_history)
     write_csv(output / "batch_trace.csv", traces)
 

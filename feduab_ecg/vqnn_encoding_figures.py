@@ -26,6 +26,9 @@ def plot_results(output: Path, rows: list[dict], curves: list[dict]) -> None:
     validation = read_json(output / "splits.json")["validation"]
     prevalence = validation["positives"] / validation["observations"]
     seed = min(row["seed"] for row in rows)
+    trained_mappings = {row["mapping"] for row in rows}
+    encodings = [style for style in zip(ANGLE_MAPPINGS, MAP_NAMES, COLORS, MARKERS, strict=True)
+                 if style[0] in trained_mappings]
 
     def save(figure, name):
         for extension in ("pdf", "png"):
@@ -34,7 +37,7 @@ def plot_results(output: Path, rows: list[dict], curves: list[dict]) -> None:
 
     figure, axes = plt.subplots(2, 2, figsize=(8.4, 5.6), sharex=True, sharey=True, layout="constrained")
     for ax, method, title in zip(axes.flat, VQNN_METHODS, METHOD_NAMES, strict=True):
-        for mapping, label, color, marker in zip(ANGLE_MAPPINGS, MAP_NAMES, COLORS, MARKERS, strict=True):
+        for mapping, label, color, marker in encodings:
             selected = [row for row in curves if row["method"] == method and row["mapping"] == mapping]
             steps = sorted({row["step"] for row in selected})
             step_rows = [[row for row in selected if row["step"] == step] for step in steps]
@@ -58,7 +61,7 @@ def plot_results(output: Path, rows: list[dict], curves: list[dict]) -> None:
     figure, axes = plt.subplots(2, 2, figsize=(7.6, 6.5), sharex=True, sharey=True, layout="constrained")
     for ax, method, title in zip(axes.flat, VQNN_METHODS, METHOD_NAMES, strict=True):
         ax.plot([0, 1], [0, 1], color="0.5", ls="--", lw=1, label="Perfect calibration")
-        for mapping, label, color, marker in zip(ANGLE_MAPPINGS, MAP_NAMES, COLORS, MARKERS, strict=True):
+        for mapping, label, color, marker in encodings:
             row = next(row for row in rows if (row["seed"], row["method"], row["mapping"]) == (seed, method, mapping))
             bins = [b for b in read_rows(output / row["checkpoint_directory"] / "calibration_bins.csv") if int(b["count"])]
             ax.plot([float(b["mean_probability"]) for b in bins], [float(b["positive_rate"]) for b in bins],
@@ -74,12 +77,12 @@ def plot_results(output: Path, rows: list[dict], curves: list[dict]) -> None:
     save(figure, "validation_reliability")
 
     data = [row for row in read_rows(output / "feature_angle_distribution.csv") if row["split"] == "validation"]
-    names = [row["feature"] for row in data if row["mapping"] == ANGLE_MAPPINGS[0]]
+    names = [row["feature"] for row in data if row["mapping"] == encodings[0][0]]
     fractions = np.array([[float(row["near_mapping_limit_fraction"]) for row in data if row["mapping"] == mapping]
-                          for mapping in ANGLE_MAPPINGS])
+                          for mapping, _, _, _ in encodings])
     figure, ax = plt.subplots(figsize=(9, 4.3), layout="constrained")
     grid = ax.imshow(fractions * 100, vmin=0, cmap="Blues", aspect="auto")
-    ax.set_yticks(range(len(MAP_NAMES)), MAP_NAMES)
+    ax.set_yticks(range(len(encodings)), [label for _, label, _, _ in encodings])
     ax.set_xticks(range(len(names)), names, rotation=38, ha="right", fontsize=8)
     ax.set_title("Validation angles within 1% of the mapping limit", loc="left", fontsize=12)
     figure.colorbar(grid, ax=ax, label="Share of validation angles (%)")
