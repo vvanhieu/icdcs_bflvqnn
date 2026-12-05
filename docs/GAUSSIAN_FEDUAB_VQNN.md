@@ -108,6 +108,19 @@ uv run --locked --python 3.12 python -m feduab_ecg.vqnn_kl_study \
 
 The new `confirmation/<run-id>/comparison.csv` contains the results for both seeds. `paired_seed_differences.csv` gives the trial-minus-reference changes within each seed for AP, AUROC, NLL, Brier score, ECE, and balanced accuracy when the saved scores are available.
 
+### Evaluate the saved KL pairs on held-out MIT-BIH
+
+While seed 45 is running, set `CONFIRM45` to its `KL confirmation directory` and run this command in a second terminal. It waits for both seed-45 runs to finish, reuses the completed pairs, and trains seed 46 with both KL weights if that pair is missing.
+
+```sh
+uv run --locked --python 3.12 python -u -m feduab_ecg.vqnn_kl_finalize \
+  --kl-study "$KL_STUDY" --study-dir "$STUDY" --wait-for "$CONFIRM45" --train-seed 46
+```
+
+The evaluation covers both KL weights across the study's archived training seeds. It applies each validation-selected checkpoint and its saved threshold to the frozen MIT-BIH test split using the saved posterior draw count. The seed-42 reference checkpoint must fall within the matched round budget.
+
+Each `heldout-test/<run-id>/` contains per-checkpoint test metrics in `comparison.csv`, means and sample standard deviations in `summary.csv`, and trial-minus-reference changes in `paired_seed_differences.csv`. Beat predictions and calibration bins are saved for each seed and KL setting.
+
 ## Compare equal passes through the training data
 
 The validation-only pilot compares the deterministic pooled circuit with the same circuit trained by FedAvg using all saved training clients. One pooled epoch and one full-participation round each process every training beat once. The inputs, initial weights, batch size and AdamW settings match. Each client trains for one local epoch before the server averages parameters.

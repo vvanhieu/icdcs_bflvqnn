@@ -60,6 +60,8 @@ The saved-run KL comparison executed on the generated full-angle fixture and on 
 
 The KL confirmation workflow ran both settings on seed 43 using the generated full-angle Q6–L4 fixture. It replayed the archived client schedule with five local epochs, five training draws, and 30 evaluation draws in each arm and exported the paired two-seed comparison. [Confirmation command](GAUSSIAN_FEDUAB_VQNN.md#compare-local-kl-weights)
 
+The held-out workflow reused the saved seed-42 and seed-43 pairs and trained the missing seed-44 pair on the generated Q6–L4 fixture. It scored all six checkpoints on the same held-out beats, with the saved validation cutoffs and 30 posterior draws per checkpoint. Tests checked the completion marker and the held-out observation IDs and decisions. [Held-out command](GAUSSIAN_FEDUAB_VQNN.md#evaluate-the-saved-kl-pairs-on-held-out-mit-bih)
+
 ## Synthetic ECG run
 
 The run processed 478 eligible beats from 14 generated recordings in 13 groups. The train, validation and test splits contained 341, 62 and 75 beats. Four training clients shared the same schedule across two federated rounds.

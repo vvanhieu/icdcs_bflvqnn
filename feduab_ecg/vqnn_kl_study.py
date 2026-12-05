@@ -113,12 +113,9 @@ def compare_kl(reference_run: Path, rounds: int, kl_weights: tuple[float, ...]) 
     return output
 
 
-def confirm_kl(selection: Path, study_dir: Path, seed: int) -> Path:
+def load_selection(selection: Path) -> tuple[dict, Config, list[dict], list[dict]]:
     protocol = read_json(selection / "protocol.json")
     rounds = protocol["rounds"]
-    selection_seed = protocol["seed"]
-    if seed == selection_seed:
-        raise ValueError("Choose a different training seed for confirmation.")
     files = protocol["reference_files"]
     for artifact in files.values():
         if sha256_file(Path(artifact["path"])) != artifact["sha256"]:
@@ -148,7 +145,19 @@ def confirm_kl(selection: Path, study_dir: Path, seed: int) -> Path:
     previous_trial, trial_curve = scores(selected_run, weight, rounds, "trial")
     if not isclose(previous_trial["average_precision"], float(selected["average_precision"]), rel_tol=0, abs_tol=1e-12):
         raise ValueError("The selected trial AP differs from the saved comparison.")
+    return protocol, original, [previous_reference, previous_trial], reference_curve + trial_curve
 
+
+def confirm_kl(selection: Path, study_dir: Path, seed: int) -> Path:
+    protocol, original, pair, history = load_selection(selection)
+    rounds, selection_seed = protocol["rounds"], protocol["seed"]
+    if seed == selection_seed:
+        raise ValueError("Choose a different training seed for confirmation.")
+    previous_reference, previous_trial = pair
+    weight = previous_trial["kl_weight"]
+    files = protocol["reference_files"]
+    reference_clients = pinned_json(files["clients.json"])
+    base = replace(original, methods=(METHOD,), rounds=rounds)
     archived = capture(study_dir)
     if archived["observation_splits"]["sha256"] != files["observation_splits.csv"]["sha256"]:
         raise ValueError("The archived split and client membership differ from the KL comparison.")
@@ -171,8 +180,8 @@ def confirm_kl(selection: Path, study_dir: Path, seed: int) -> Path:
         "selection_seed": selection_seed, "confirmation_seed": seed, "rounds": rounds,
         "reference_kl_weight": original.kl_weight, "trial_kl_weight": weight, "evaluation_split": "validation",
     })
-    rows = [{"seed": selection_seed, **row} for row in (previous_reference, previous_trial)]
-    curve = [{"seed": selection_seed, **row} for row in reference_curve + trial_curve]
+    rows = [{"seed": selection_seed, **row} for row in pair]
+    curve = [{"seed": selection_seed, **row} for row in history]
     budget = f"{rounds} {'round' if rounds == 1 else 'rounds'}"
     print(f"KL confirmation directory {output}", flush=True)
     for condition, kl_weight in (("reference", original.kl_weight), ("trial", weight)):

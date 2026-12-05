@@ -18,12 +18,36 @@ from feduab_ecg.reference import check_run, freeze, REFERENCE_FILE
 from feduab_ecg.study import main, METRICS
 from feduab_ecg.svdb_bootstrap import bootstrap, summarize as summarize_bootstrap
 from feduab_ecg.svdb_errors import audit as audit_svdb_errors
+from feduab_ecg.vqnn_kl_finalize import main as finalize_kl_main, wait_for_confirmation
 from feduab_ecg.vqnn_kl_study import compare_kl, main as kl_main
 from feduab_ecg.vqnn_study import print_comparison, run_study as run_vqnn_study
 from test_external import read_csv, read_json, write_recordings
 
 
 class StudyTests(unittest.TestCase):
+    def test_wait_for_kl_confirmation_uses_completion_report(self):
+        with TemporaryDirectory() as directory, redirect_stdout(io.StringIO()):
+            confirmation = Path(directory)
+            training = confirmation / "trial/mitdb/training"
+            training.mkdir(parents=True)
+            status = training / "status.json"
+            write_json(status, {"state": "running"})
+
+            def finish(_):
+                write_json(status, {"state": "completed"})
+                (confirmation / "paired_seed_differences.csv").write_text(
+                    "metric,confirmation_seed\naverage_precision,45\n", encoding="utf-8",
+                )
+
+            with patch("feduab_ecg.vqnn_kl_finalize.sleep", side_effect=finish) as wait:
+                wait_for_confirmation(confirmation, 45)
+            wait.assert_called_once()
+
+            (confirmation / "paired_seed_differences.csv").unlink()
+            write_json(status, {"state": "failed", "error": "interrupted"})
+            with self.assertRaisesRegex(ValueError, "Seed 45 failed.*interrupted"):
+                wait_for_confirmation(confirmation, 45)
+
     def test_study_reuses_old_runs_and_matches_new_ablation(self):
         with TemporaryDirectory() as directory, redirect_stdout(io.StringIO()):
             root = Path(directory)
@@ -156,6 +180,34 @@ class StudyTests(unittest.TestCase):
             ap = [float(row["average_precision"]) for row in paired_runs]
             self.assertAlmostEqual(float(paired["average_precision"]["selection_delta"]), ap[1] - ap[0])
             self.assertAlmostEqual(float(paired["average_precision"]["confirmation_delta"]), ap[3] - ap[2])
+
+            with patch("sys.argv", [
+                "feduab_ecg.vqnn_kl_finalize", "--kl-study", str(selection), "--study-dir", str(output),
+                "--wait-for", str(confirmation), "--train-seed", "43",
+            ]), patch("feduab_ecg.vqnn_kl_finalize.confirm_kl", side_effect=AssertionError("Retrained")):
+                finalize_kl_main()
+            heldout, = (selection / "heldout-test").iterdir()
+            predictions = read_csv(heldout / "comparison.csv")
+            self.assertEqual(len(predictions), 4)
+            test_ids = [row["observation_id"] for row in read_csv(full_run / "observation_splits.csv")
+                        if row["split"] == "test"]
+            for comparison_row, validation_row in zip(predictions, paired_runs, strict=True):
+                seed, condition = comparison_row["seed"], comparison_row["condition"]
+                self.assertEqual(comparison_row["training_run"], validation_row["training_run"])
+                self.assertEqual(comparison_row["best_step"], validation_row["best_step"])
+                source = read_json(Path(validation_row["training_run"]) / "feduab_vqnn/metrics.json")
+                threshold = source["validation"]["threshold"]
+                self.assertEqual(float(comparison_row["threshold"]), threshold)
+                test_rows = read_csv(heldout / f"seed-{seed}" / condition / "predictions.csv")
+                self.assertEqual([row["observation_id"] for row in test_rows], test_ids)
+                self.assertEqual({row["split"] for row in test_rows}, {"test"})
+                self.assertTrue(all(int(row["predicted_label"]) == int(float(row["positive_probability"]) >= threshold)
+                                    for row in test_rows))
+            heldout_ap = [float(row["average_precision"]) for row in predictions]
+            heldout_summary = {row["metric"]: row for row in read_csv(heldout / "summary.csv")}
+            self.assertEqual(heldout_summary["average_precision"]["n_seed_pairs"], "2")
+            self.assertAlmostEqual(float(heldout_summary["average_precision"]["paired_mean_change"]),
+                                   (heldout_ap[1] - heldout_ap[0] + heldout_ap[3] - heldout_ap[2]) / 2)
 
             feduab_delta = next(row for row in read_csv(output / "ablation/paired_differences.csv")
                                 if (row["dataset"], row["method"], row["metric"]) == (
