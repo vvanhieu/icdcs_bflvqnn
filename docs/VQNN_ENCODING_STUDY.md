@@ -132,6 +132,18 @@ uv run --locked --extra qiskit --python 3.12 python -u -m feduab_ecg.vqnn_weight
 
 Read `paired_differences.csv` for AP and calibration changes, zero-abnormal batch counts, and false positives at the control's validation recall. The runner replays the original batch ordering to count control batches and checks every observed trial client epoch against its archived class totals and batch sizes. Compare both achieved recalls when scores tie. `comparison.csv` includes the checkpoint metrics and total training visits. `learning_curves.csv` records validation AP each round for both conditions. All reported model scores are on MIT-BIH validation.
 
+## Five-seed minibatch confirmation
+
+The seed-45 comparison reduced all-normal batches from 586 to 60 and improved validation AP by 0.0065 for FedAvg-VQNN and 0.0027 for Gaussian FedUAB-VQNN. At each model's control recall, false positives changed by −24 and +5, respectively. Use the same three-round half-angle standard-BCE comparison on seeds 42, 43, 44 and 46 to check consistency.
+
+```powershell
+$Pilot = Join-Path $Project 'results\stratified-bce\1e05895f60cd82a821f0bd34d50a7002d15fc9f9\20261206-105502944\20261205T235521Z-a8833d59'
+$Out = Join-Path $Project 'results\batch-confirmation-3r'
+uv run --locked --extra qiskit --python 3.12 python -u -m feduab_ecg.vqnn_batch_confirmation --portable-reference "$Ref" --pilot-run "$Pilot" --output-dir "$Out"
+```
+
+The runner validates all five archived schedules and reuses the seed-45 pair. For each missing seed it trains shuffled and stratified runs for both federated VQNNs. Repeat the command with the same output directory to continue from completed controls and pairs. The timestamped report under `reports/` contains per-seed AP and paired changes, the associated run paths, and means and sample standard deviations. The false-positive summary counts seeds whose achieved recalls match exactly. The `role` column identifies seed 45 as the pilot.
+
 ## Pilot comparison
 
 | Condition | Mapping |

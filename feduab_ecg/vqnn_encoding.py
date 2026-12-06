@@ -120,10 +120,12 @@ def run_study(
     source: Path, study_dir: Path | None, reports: tuple[Path, ...], extra_runs: tuple[Path, ...],
     output_root: Path, seeds: tuple[int, ...] | None, audit_only: bool, *, portable: bool = False,
     central_epochs: int = CENTRAL_EPOCHS, federated_rounds: int = FEDERATED_ROUNDS, local_epochs: int = LOCAL_EPOCHS,
-    mappings: tuple[str, ...] = ANGLE_MAPPINGS,
+    mappings: tuple[str, ...] = ANGLE_MAPPINGS, methods: tuple[str, ...] = VQNN_METHODS,
 ) -> Path:
     if not mappings or len(set(mappings)) != len(mappings) or set(mappings) - set(ANGLE_MAPPINGS):
         raise ValueError("Choose distinct supported angle mappings.")
+    if not methods or len(set(methods)) != len(methods) or set(methods) - set(VQNN_METHODS):
+        raise ValueError("Choose distinct quantum methods.")
     if portable:
         if study_dir is not None or reports or extra_runs:
             raise ValueError("Use the extracted portable reference as the sole archive input.")
@@ -159,7 +161,7 @@ def run_study(
         audit = {"classical_scope": classic["scope"]}
 
     verify_files(frozen)
-    config = encoding_config(original, central_epochs, federated_rounds, local_epochs)
+    config = replace(encoding_config(original, central_epochs, federated_rounds, local_epochs), methods=methods)
     schedules, budget = training_schedules(source, config, schedule_refs)
     audit["files_checked"] = len({entry["path"] for entry in frozen})
     audit["schedule_rounds"] = budget
@@ -178,7 +180,7 @@ def run_study(
 
     cases = [{"seed": seed, "method": method, "mapping": mapping,
               "checkpoint_directory": f"seed-{seed}/{mapping}/{method}", "status": "pending"}
-             for seed in seeds for mapping in mappings for method in VQNN_METHODS]
+             for seed in seeds for mapping in mappings for method in methods]
     write_csv(output / "inventory.csv", cases)
     write_json(output / "status.json", {"state": "running"})
     try:
@@ -208,7 +210,7 @@ def execute(output: Path, source: Path, original: Config, config: Config, schedu
     write_json(output / "protocol.json", {
         "stage": "extended_encoding_study" if extended else "bounded_encoding_pilot",
         "dataset": "mitdb", "evaluation_split": "validation", "training_loss": "binary_cross_entropy",
-        "profile": PROFILE, "methods": list(VQNN_METHODS), "mappings": list(mappings), "seeds": list(schedules),
+        "profile": PROFILE, "methods": list(config.methods), "mappings": list(mappings), "seeds": list(schedules),
         "checkpoint_selection": "highest validation AP, first step on ties",
         "threshold_selection": "balanced accuracy on MIT-BIH validation",
         "rng": {"initialization": "torch.manual_seed(training_seed)",
@@ -272,9 +274,10 @@ def execute(output: Path, source: Path, original: Config, config: Config, schedu
         case["status"] = "completed"
         write_csv(output / "inventory.csv", cases)
     comparison_reports(output, rows)
-    from .vqnn_encoding_figures import plot_results
+    if config.methods == VQNN_METHODS:
+        from .vqnn_encoding_figures import plot_results
 
-    plot_results(output, rows, curves)
+        plot_results(output, rows, curves)
 
 
 def main() -> None:
